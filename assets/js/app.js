@@ -1,0 +1,2221 @@
+/* =========================================================
+   禹迹 · 华夏历代舆图  —  application
+   ========================================================= */
+(function () {
+  'use strict';
+
+  const CFG = window.AtlasConfig;
+  const GEO = window.AtlasGeo;
+  const RUL = window.AtlasRulers;
+  const DATA = window.AtlasData = window.AtlasData || {};
+  DATA.polities = DATA.polities || {};
+  DATA.counties = DATA.counties || {};
+  DATA.countyMeta = DATA.countyMeta || {};
+  DATA.annual = DATA.annual || null;
+  DATA.parcels1911 = DATA.parcels1911 || null;
+  const $ = function (sel, root) { return (root || document).querySelector(sel); };
+  const $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+
+  const YMIN = CFG.year.min, YMAX = CFG.year.max;
+  const BCE_COUNT = -YMIN;
+  const AXIS_COUNT = YMAX - YMIN;
+  const AXIS_MAX = AXIS_COUNT - 1;
+  const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const isMobile = function () { return window.matchMedia('(max-width: 960px)').matches; };
+
+  const FOCUS = {
+    xizhou: -1000, chunqiu: -632, zhanguo: -260, qin: -221, chuhan: -205, xihan: -141, xin: 23, donghan: 140,
+    sanguo: 234, xijin: 280, dongjin: 383, nanbei: 500, sui: 589, tang: 742, wudai: 940, beisong: 1078,
+    nansong: 1140, yuan: 1300, ming: 1420, qing: 1755, roc: 1937, prc: 2026
+  };
+  const HEADINGS = {
+    xizhou: '西周', chunqiu: '春秋', zhanguo: '战国', qin: '秦朝', chuhan: '楚汉', xihan: '西汉', xin: '新朝',
+    donghan: '东汉', sanguo: '三国', xijin: '西晋', dongjin: '东晋十六国', nanbei: '南北朝', sui: '隋朝', tang: '唐朝',
+    wudai: '五代十国', beisong: '北宋', nansong: '南宋', yuan: '元朝', ming: '明朝', qing: '清朝', roc: '中华民国', prc: '中华人民共和国'
+  };
+  const LEAD = {
+    xizhou: ['zhou'], chunqiu: ['zhou'], zhanguo: ['qin', 'zhou'], qin: ['qin'], chuhan: ['xihan', 'xichu'], xihan: ['xihan'],
+    xin: ['xin', 'gengshi'], donghan: ['donghan'], sanguo: ['wei', 'shu', 'wu'], xijin: ['xijin'], dongjin: ['dongjin'],
+    nanbei: ['liu_song', 'nanqi', 'nanliang', 'nanchen'], sui: ['sui'], tang: ['tang', 'wu_zhou'],
+    wudai: ['houliang', 'houtang', 'houjin', 'houhan', 'houzhou'], beisong: ['beisong'], nansong: ['nansong'], yuan: ['yuan'],
+    ming: ['ming'], qing: ['qing'], roc: ['roc'], prc: ['prc']
+  };
+  const RIVAL_CULTURE_IDS = ['zhanguo', 'sanguo', 'xijin', 'dongjin', 'nanbei', 'wudai'];
+  const ROLE_LABELS = { main: '王朝', rival: '并立政权', protectorate: '羁縻 · 都护', neighbor: '周边政权' };
+  const KIND_LABELS = { dynasty: '王朝', kingdom: '并立政权', republic: '共和政权', puppet: '傀儡政权' };
+  const EAST_BOUNDS = [72, 8, 143, 54];
+  const ERA_BAND_TICKS = [[-1000, '前1000年'], [-500, '前500年'], [1, '公元元年'], [500, '500'], [1000, '1000'], [1500, '1500'], [2000, '2000'], [2026, '2026 今']];
+
+  CFG.periods.forEach(function (p) { if (p.focus === undefined) p.focus = FOCUS[p.id] || p.from; });
+  const PERIODS = CFG.periods.slice().sort(function (a, b) { return a.from - b.from; });
+  const PERIOD_BY_ID = {};
+  PERIODS.forEach(function (p) { PERIOD_BY_ID[p.id] = p; });
+
+  const state = {
+    year: CFG.year.initial, periodId: null, period: null, periodData: null, phase: null,
+    countyKey: undefined, countyData: null, countyMeta: null,
+    activeRegimes: [], primary: null, hover: null, selected: null,
+    dragging: false, playing: false, speed: 1, reqSeq: 0, playPos: 0, playRaf: 0, playLast: 0,
+    layers: { culture: true, counties: true, prefectures: true, neighbors: true, rivers: true },
+    view: { cx: 0, cy: 0, scale: 0 }, viewW: 0, viewH: 0, dpr: 1, refScale: 1, fitTarget: null, autoView: true,
+    anim: null, w: 0, h: 0, drag: null, pointer: { x: 0, y: 0 }, hoverRaf: 0, drawRaf: 0,
+    geoPrepared: false, loaded: false
+  };
+  let dom = {};
+  let searchIndex = [], searchView = [], searchSel = -1, aboutReturnFocus = null;
+
+  /* ---------------- date helpers ---------------- */
+  const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  function chineseNumber(n) {
+    n = Math.round(Number(n) || 0);
+    if (n <= 0) return String(n);
+    if (n <= 10) return n === 10 ? '十' : CN_DIGITS[n];
+    if (n < 20) return '十' + CN_DIGITS[n - 10];
+    if (n < 100) { const t = Math.floor(n / 10), o = n % 10; return CN_DIGITS[t] + '十' + (o ? CN_DIGITS[o] : ''); }
+    return String(n);
+  }
+  function yearToAxis(y) { return y < 0 ? y - YMIN : (y - YMIN - 1); }
+  function axisToYear(a) { return a < BCE_COUNT ? a + YMIN : a + YMIN + 1; }
+  function axisPct(y) { return Math.max(0, Math.min(100, (yearToAxis(y) / AXIS_MAX) * 100)); }
+  function eraUnit(era, y) { return (era.n === '天宝' && y < 744) ? '年' : era.u; }
+  function eraOrdinalText(n) { return n === 1 ? '元' : chineseNumber(n); }
+  function eraDisplay(era, y) { return era.n + eraOrdinalText(y - era.s + 1) + eraUnit(era, y); }
+  function formatYear(y) { return y < 0 ? '前' + Math.abs(y) : String(y); }
+  function formatYearCN(y) { return y < 0 ? '公元前 ' + Math.abs(y) + ' 年' : '公元 ' + y + ' 年'; }
+  function formatYearRange(a, b) { return a === b ? formatYear(a) : formatYear(a) + '—' + formatYear(b); }
+  function periodRangeLabel(p) { return formatYearRange(p.from, p.to); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+  function periodForYear(y) {
+    let found = null;
+    for (let i = 0; i < PERIODS.length; i++) { const p = PERIODS[i]; if (y >= p.from && y <= p.to) found = p; }
+    return found || (y < YMIN ? PERIODS[0] : PERIODS[PERIODS.length - 1]);
+  }
+  function parseYearInput(raw) {
+    let s = String(raw == null ? '' : raw).trim().replace(/[\s年]/g, '');
+    if (!s) return null;
+    let sign = 1;
+    if (/^(公元前|西元前|前|bc|bce)/i.test(s)) { sign = -1; s = s.replace(/^(公元前|西元前|前|bc|bce)/i, ''); }
+    else if (/^(公元|西元|ad|ce)/i.test(s)) { s = s.replace(/^(公元|西元|ad|ce)/i, ''); }
+    if (/^[-−]/.test(s)) { sign = -sign; s = s.slice(1); }
+    if (!/^\d{1,4}$/.test(s)) return null;
+    const n = parseInt(s, 10);
+    if (!n) return null;
+    const y = sign * n;
+    if (y < YMIN || y > YMAX) return null;
+    return y;
+  }
+  function hexToRgb(hex) {
+    if (!hex || typeof hex !== 'string') return [150, 120, 70];
+    let h = hex.replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    const n = parseInt(h, 16);
+    if (Number.isNaN(n)) return [150, 120, 70];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function rgba(hex, a) { const c = hexToRgb(hex); return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+  const PALETTE = ['#5d7f7a', '#8a6a4f', '#7b6a92', '#9a7a45', '#5f7b55', '#93675d', '#4f6f8d', '#7f7d5e', '#8a5b78'];
+  function fallbackColor(str) {
+    let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    return PALETTE[h % PALETTE.length];
+  }
+
+  /* ---------------- projection ---------------- */
+  const D2R = Math.PI / 180;
+  const ALBERS = (function () {
+    const phi1 = 25 * D2R, phi2 = 47 * D2R, phi0 = 0, lam0 = 105 * D2R;
+    const n = 0.5 * (Math.sin(phi1) + Math.sin(phi2));
+    const C = Math.cos(phi1) * Math.cos(phi1) + 2 * n * Math.sin(phi1);
+    const rho0 = Math.sqrt(C - 2 * n * Math.sin(phi0)) / n;
+    return { n: n, C: C, rho0: rho0, lam0: lam0 };
+  })();
+  function project(lon, lat) {
+    const phi = clamp(lat, -85, 85) * D2R, lam = lon * D2R;
+    const rho = Math.sqrt(Math.max(0, ALBERS.C - 2 * ALBERS.n * Math.sin(phi))) / ALBERS.n;
+    const th = ALBERS.n * (lam - ALBERS.lam0);
+    return [rho * Math.sin(th), ALBERS.rho0 - rho * Math.cos(th)];
+  }
+  function unproject(x, y) {
+    const dx = x, dy = ALBERS.rho0 - y;
+    const rho = Math.hypot(dx, dy);
+    const th = Math.atan2(dx, dy);
+    const s = clamp((ALBERS.C - Math.pow(rho * ALBERS.n, 2)) / (2 * ALBERS.n), -1, 1);
+    return [(ALBERS.lam0 + th / ALBERS.n) / D2R, Math.asin(s) / D2R];
+  }
+  function projectedBounds(b) {
+    const w = b[0], s = b[1], e = b[2], n = b[3];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    function add(lon, lat) { const p = project(lon, lat); if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+    const steps = 12;
+    for (let i = 0; i <= steps; i++) {
+      const lon = w + (e - w) * i / steps, lat = s + (n - s) * i / steps;
+      add(lon, s); add(lon, n); add(w, lat); add(e, lat);
+    }
+    return [x0, y0, x1, y1];
+  }
+  function computeFit(bounds, padding, w, h) {
+    const b = projectedBounds(bounds);
+    const availW = Math.max(60, w - padding * 2), availH = Math.max(60, h - padding * 2);
+    const scale = Math.min(availW / Math.max(1e-5, b[2] - b[0]), availH / Math.max(1e-5, b[3] - b[1]));
+    return { cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2, scale: scale };
+  }
+
+  /* ---------------- geometry preparation ---------------- */
+  function boundsOfPoints(pts) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < pts.length; i++) { const p = pts[i]; if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+    return [x0, y0, x1, y1];
+  }
+  function polygonArea(d) {
+    let s = 0; for (let i = 0; i < d.length; i++) { const a = d[i], b = d[(i + 1) % d.length]; s += a[0] * b[1] - b[0] * a[1]; }
+    return Math.abs(s) / 2;
+  }
+  function prepareFeature(f) {
+    if (!f || f._prepared) return f;
+    let polys = [];
+    if (Array.isArray(f.g)) {
+      polys = f.g.map(function (ring) { return [ring]; });
+    } else if (f.g) {
+      if (f.g.t === 'Polygon') polys = [f.g.c];
+      else if (f.g.t === 'MultiPolygon') polys = f.g.c;
+    }
+    const P = [];
+    let bl = [Infinity, Infinity, -Infinity, -Infinity];
+    let bp = [Infinity, Infinity, -Infinity, -Infinity];
+    let areaLon = 0, maxSeg = 0;
+    for (let pi = 0; pi < polys.length; pi++) {
+      const poly = polys[pi], pp = [];
+      for (let ri = 0; ri < poly.length; ri++) {
+        const ring = poly[ri], rr = [];
+        for (let k = 0; k < ring.length; k++) {
+          const pt = ring[k], lon = pt[0], lat = pt[1];
+          if (lon < bl[0]) bl[0] = lon; if (lon > bl[2]) bl[2] = lon; if (lat < bl[1]) bl[1] = lat; if (lat > bl[3]) bl[3] = lat;
+          const q = project(lon, lat);
+          if (q[0] < bp[0]) bp[0] = q[0]; if (q[0] > bp[2]) bp[2] = q[0]; if (q[1] < bp[1]) bp[1] = q[1]; if (q[1] > bp[3]) bp[3] = q[1];
+          if (k > 0) {
+            const dx = ring[k][0] - ring[k - 1][0], dy = ring[k][1] - ring[k - 1][1];
+            const seg = Math.hypot(dx, dy);
+            if (seg > maxSeg) maxSeg = seg;
+          }
+          rr.push(q);
+        }
+        if (ri === 0) areaLon += polygonArea(ring);
+        pp.push(rr);
+      }
+      P.push(pp);
+    }
+    let anchor = f.a || f.c || f.xy;
+    // Point-only historical features carry no polygon. Give them a usable
+    // bounding box so view culling and label placement work unchanged.
+    if (!P.length && anchor) {
+      const q = project(anchor[0], anchor[1]);
+      bl = [anchor[0], anchor[1], anchor[0], anchor[1]];
+      bp = [q[0], q[1], q[0], q[1]];
+    } else if (!anchor && isFinite(bl[0])) {
+      anchor = [(bl[0] + bl[2]) / 2, (bl[1] + bl[3]) / 2];
+    }
+    f._polysLon = polys; f._polysP = P; f._bl = bl; f._bp = bp; f._area = areaLon; f._maxSeg = maxSeg;
+    f._anchor = anchor || null;
+    f._prepared = true;
+    return f;
+  }
+  function preparePhase(ph) {
+    if (!ph) return ph;
+    if (ph._prepared) return ph;
+    for (let i = 0; i < ph.po.length; i++) prepareFeature(ph.po[i]);
+    for (let i = 0; i < ph.rg.length; i++) prepareFeature(ph.rg[i]);
+    ph._prepared = true;
+    return ph;
+  }
+  function prepareCountySet(cd) {
+    if (!cd || cd._prepared) return cd;
+    cd.counties.forEach(prepareFeature);
+    cd.prefs.forEach(prepareFeature);
+    if (cd.bounds) cd.bounds.forEach(prepareFeature);
+    if (cd.prefCells) cd.prefCells.forEach(prepareFeature);
+    cd._prepared = true;
+    return cd;
+  }
+  function prepareGeo() {
+    if (state.geoPrepared) return;
+    state.geoPrepared = true;
+    const gc = state.geo = { land: [], lakes: [], rivers: [], riverLabels: [] };
+    (GEO.land || []).forEach(function (ring) {
+      const p = ring.map(function (pt) { return project(pt[0], pt[1]); });
+      gc.land.push({ p: p, bb: boundsOfPoints(p) });
+    });
+    (GEO.lakes || []).forEach(function (lk) {
+      const p = lk.r.map(function (pt) { return project(pt[0], pt[1]); });
+      gc.lakes.push({ n: lk.n, p: p, bb: boundsOfPoints(p) });
+    });
+    const bestRiver = {};
+    (GEO.rivers || []).forEach(function (rv) {
+      const lines = rv.l.map(function (ln) { return ln.map(function (pt) { return project(pt[0], pt[1]); }); }).filter(function (ln) { return ln.length > 1; });
+      if (!lines.length) return;
+      gc.rivers.push({ n: rv.n, s: rv.s, lines: lines });
+      const zh = CFG.riverNames[rv.n];
+      if (zh) {
+        lines.forEach(function (ln) {
+          if (ln.length < 8) return;
+          let len = 0; for (let i = 1; i < ln.length; i++) len += Math.hypot(ln[i][0] - ln[i - 1][0], ln[i][1] - ln[i - 1][1]);
+          if (!bestRiver[zh] || len > bestRiver[zh].len) {
+            const mid = ln[Math.floor(ln.length / 2)];
+            bestRiver[zh] = { len: len, n: zh, p: mid };
+          }
+        });
+      }
+    });
+    gc.riverLabels = Object.keys(bestRiver).map(function (k) { return bestRiver[k]; }).sort(function (a, b) { return b.len - a.len; }).slice(0, 18);
+  }
+
+  /* ---------------- dynamic loading ---------------- */
+  const scriptPromises = {};
+  function loadScriptOnce(src, ready) {
+    if (ready()) return Promise.resolve();
+    if (scriptPromises[src]) return scriptPromises[src];
+    const p = new Promise(function (resolve, reject) {
+      const s = document.createElement('script');
+      s.src = src; s.async = true;
+      s.onload = function () { if (ready()) resolve(); else reject(new Error('数据未就绪：' + src)); };
+      s.onerror = function () { reject(new Error('无法载入：' + src)); };
+      document.head.appendChild(s);
+    });
+    scriptPromises[src] = p;
+    p.catch(function () { delete scriptPromises[src]; });
+    return p;
+  }
+  // Historical county/prefecture data is annual, not benchmark-year sampled:
+  // seats and prefecture polygons carry CHGIS BEG_YR/END_YR and are filtered
+  // to the exact calendar year.  The official 1820 and 1911 slices override
+  // the time series in those years.  ROC years 1912-1948 have no CHGIS county
+  // time series, so they keep the 1911 slice explicitly as a baseline.
+  const ANNUAL_FIRST = -221, ANNUAL_LAST = 1911, MODERN_FIRST = 1949;
+  function countyModeForYear(y) {
+    if (y >= MODERN_FIRST) return { type: 'modern', key: 'modern' };
+    if (y < ANNUAL_FIRST) return null;
+    const lookup = y >= ANNUAL_LAST ? ANNUAL_LAST : y;
+    return { type: 'annual', lookup: lookup, key: String(lookup), baseline: lookup !== y };
+  }
+  function prepareAnnual() {
+    const A = DATA.annual;
+    if (!A) return null;
+    if (A._prepared) return A;
+    A.seats.forEach(prepareFeature);
+    A.prefPolys.forEach(prepareFeature);
+    A.prefSeats.forEach(prepareFeature);
+    A.slices['1820'].counties.forEach(prepareFeature);
+    A.slices['1911'].counties.forEach(prepareFeature);
+    (A.slices['1911'].bounds || []).forEach(prepareFeature);
+    A._prepared = true;
+    return A;
+  }
+  function prepareParcels1911() {
+    const P = DATA.parcels1911;
+    if (!P) return null;
+    if (P._prepared) return P;
+    P.parcels.forEach(prepareFeature);
+    P.prefCells.forEach(prepareFeature);
+    P._prepared = true;
+    return P;
+  }
+  function dedupeAnnualSeats(list) {
+    const seen = Object.create(null), out = [];
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      const key = (f.n || '') + '|' + (f.k || '') + '|' + f.xy[0].toFixed(4) + '|' + f.xy[1].toFixed(4);
+      if (seen[key]) continue;
+      seen[key] = 1; out.push(f);
+    }
+    return out;
+  }
+  function annualSeatsFor(A, lookup) {
+    if (lookup === 1820) return A.slices['1820'].counties;
+    if (lookup === 1911) return A.slices['1911'].counties;
+    return A.seats.filter(function (s) { return s.b <= lookup && s.e >= lookup; });
+  }
+  function prefCoveredBySameName(point, polys, byName) {
+    const group = byName[point.n];
+    if (!group) return false;
+    for (let i = 0; i < group.length; i++) if (pointInFeature(group[i], point.xy)) return true;
+    return false;
+  }
+  function buildAnnualView(year) {
+    const A = prepareAnnual();
+    if (!A) return null;
+    const lookup = year >= ANNUAL_LAST ? ANNUAL_LAST : year;
+    const counties = dedupeAnnualSeats(annualSeatsFor(A, lookup));
+    const polys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const byName = Object.create(null);
+    for (let i = 0; i < polys.length; i++) {
+      const n = polys[i].n;
+      (byName[n] = byName[n] || []).push(polys[i]);
+    }
+    const prefs = polys.slice();
+    const prefSeats = A.prefSeats.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    for (let i = 0; i < prefSeats.length; i++) {
+      if (!prefCoveredBySameName(prefSeats[i], polys, byName)) prefs.push(prefSeats[i]);
+    }
+    // Series years get their parent by real containment in an active CHGIS
+    // prefecture polygon.  If none covers the seat, no parent is invented.
+    if (lookup !== 1820 && lookup !== 1911) {
+      for (let ci = 0; ci < counties.length; ci++) {
+        const c = counties[ci];
+        c.p = '';
+        let best = null;
+        for (let pi = 0; pi < polys.length; pi++) {
+          const p = polys[pi], bl = p._bl;
+          if (!c.xy) continue;
+          if (bl && (c.xy[0] < bl[0] || c.xy[0] > bl[2] || c.xy[1] < bl[1] || c.xy[1] > bl[3])) continue;
+          if (pointInFeature(p, c.xy) && (!best || (p._area || 0) < (best._area || 0))) best = p;
+        }
+        if (best) c.p = best.n;
+      }
+    }
+    const parcelData = lookup === 1911 ? prepareParcels1911() : null;
+    const bounds = parcelData ? parcelData.parcels : [];
+    const prefCells = parcelData ? parcelData.prefCells : null;
+    return {
+      year: year, lookupYear: lookup, counties: counties, prefs: prefs, bounds: bounds,
+      prefCells: prefCells,
+      prefHit: (prefCells && prefCells.length) ? prefCells : polys,
+      exact: lookup === year, baseline: lookup !== year,
+      meta: {
+        counties: counties.length, prefs: prefs.length, prefBounds: polys.length,
+        bounds: bounds.length, prefCells: prefCells ? prefCells.length : 0,
+        lookupYear: lookup, exact: lookup === year,
+        baseline: lookup !== year, source: 'CHGIS V6'
+      }
+    };
+  }
+  function pickPhase(pdata, y) {
+    const phases = pdata && pdata.phases;
+    if (!phases || !phases.length) return null;
+    for (let i = 0; i < phases.length; i++) {
+      const p = phases[i];
+      if (y >= p.f && y <= p.u) return p;
+      if (y < p.f) return phases[Math.max(0, i - 1)];
+    }
+    return phases[phases.length - 1];
+  }
+
+  /* ---------------- UI helpers ---------------- */
+  let toastTimer = 0;
+  function showToast(msg) {
+    if (!dom.mapToast) return;
+    dom.mapToast.textContent = msg; dom.mapToast.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { dom.mapToast.hidden = true; }, 2600);
+  }
+  function setMapStatus(text) {
+    if (!dom.mapStatus) return;
+    if (text) { dom.mapStatusText.textContent = text; dom.mapStatus.hidden = false; } else dom.mapStatus.hidden = true;
+  }
+  function kindLabel(reg) {
+    if (reg.id === 'zhou') return '王室';
+    if (reg.id === 'manzhouguo') return '傀儡政权';
+    if (reg.kind === 'dynasty') return '王朝';
+    if (reg.kind === 'kingdom') return reg.rank <= 3 ? '并立王国' : '并立政权';
+    if (reg.kind === 'republic') return '共和政权';
+    if (reg.kind === 'puppet') return '傀儡政权';
+    return '政权';
+  }
+  function sortActive(list, period) {
+    const order = (LEAD[period.id] || []);
+    return list.slice().sort(function (a, b) {
+      const ia = order.indexOf(a.id), ib = order.indexOf(b.id);
+      if (ia !== -1 || ib !== -1) {
+        if (ia === -1) return 1; if (ib === -1) return -1; return ia - ib;
+      }
+      const ar = a.regime.rank || 50, br = b.regime.rank || 50;
+      if (ar !== br) return ar - br;
+      return a.regime.from - b.regime.from;
+    });
+  }
+  function shortEraLabel(item, y) {
+    if (!item) return formatYearCN(y);
+    const reg = item.regime, era = item.era;
+    if (reg.id === 'roc') {
+      let s = '民国' + eraOrdinalText(y - 1911) + '年';
+      if (era.state === 'era') s += ' · ' + eraDisplay(era.era, y);
+      return s;
+    }
+    if (reg.id === 'prc') return '公元 ' + y + ' 年';
+    if (era.state === 'era') return eraDisplay(era.era, y);
+    if (era.state === 'omitted') return '年号从略';
+    return '无年号';
+  }
+  function eraLineHTML(item, y) {
+    const reg = item.regime, era = item.era;
+    const ycn = formatYearCN(y);
+    if (reg.id === 'roc') {
+      let html = '<span class="era-badge is-modern">民国' + eraOrdinalText(y - 1911) + '年</span>';
+      if (era.state === 'era') html += '<span class="era-badge">' + escapeHtml(eraDisplay(era.era, y)) + '</span>';
+      html += '<span class="era-meta">' + ycn + '</span>';
+      return html;
+    }
+    if (reg.id === 'prc') {
+      return '<span class="era-badge is-modern">公元 ' + y + ' 年</span><span class="era-meta">不设年号</span>';
+    }
+    if (era.state === 'era') {
+      return '<span class="era-badge">' + escapeHtml(eraDisplay(era.era, y)) + '</span><span class="era-meta">' + ycn + '</span>';
+    }
+    if (era.state === 'omitted') {
+      return '<span class="era-badge is-soft">年号从略</span><span class="era-meta">' + ycn + '</span>';
+    }
+    return '<span class="era-badge is-soft">无年号</span><span class="era-meta">' + ycn + '</span>';
+  }
+  function regimeCardHTML(item, y, leadId) {
+    const reg = item.regime, r = item.reign, kind = reg.kind;
+    const isLead = reg.id === leadId;
+    const minor = !isLead && (reg.rank || 5) >= 4;
+    const cls = 'regime-card' + (isLead ? ' is-lead' : '') + (minor ? ' is-minor' : '');
+    const ord = (kind === 'dynasty' || kind === 'kingdom' || kind === 'puppet') ? '<span class="reign-ord">在位第' + chineseNumber(y - r.start + 1) + '年</span>' : '';
+    const titleAttr = escapeHtml((reg.note || '').replace(/\s+/g, ' '));
+    const cap = reg.capital ? '<span class="dot"></span><span class="cap">' + escapeHtml(reg.capital) + '</span>' : '';
+    const flag = (reg.id === 'manzhouguo') ? '<span class="regime-flag">并立 · 傀儡</span>' : (isLead ? '<span class="regime-flag">主位</span>' : '');
+    const iconTitle = r.title && r.title !== '皇帝' ? '<span class="ruler-title">' + escapeHtml(r.title) + '</span>' : (kind === 'republic' || kind === 'puppet' || r.title ? '<span class="ruler-title">' + escapeHtml(r.title || '') + '</span>' : '');
+    return '<article class="' + cls + '" style="--rc:' + escapeHtml(reg.color || '#b8862b') + '" title="' + titleAttr + '">' +
+      '<div class="regime-head"><span class="regime-name">' + escapeHtml(reg.name) + '</span><span class="regime-kind">' + kindLabel(reg) + '</span>' + flag + '</div>' +
+      '<div class="ruler-line"><span class="ruler-name">' + escapeHtml(r.name) + '</span>' + (r.personal ? '<span class="ruler-personal">' + escapeHtml(r.personal) + '</span>' : '') + iconTitle + '</div>' +
+      '<div class="era-line">' + eraLineHTML(item, y) + ord + '</div>' +
+      '<div class="regime-foot"><span>在位 ' + formatYearRange(r.start, r.end) + '</span>' + cap + '</div>' +
+      '</article>';
+  }
+  function updateRegimeCount() {
+    dom.regimeCount.textContent = state.activeRegimes.length + ' 个政权';
+  }
+  function updateRegimes() {
+    const period = state.period;
+    let list = RUL.active(state.year);
+    list = sortActive(list, period);
+    state.activeRegimes = list;
+    state.primary = list.length ? list[0] : null;
+    updateRegimeCount();
+    if (!list.length) {
+      dom.regimeList.innerHTML = '<div class="empty-state">此年暂无收录的帝王纪年。<br>可尝试拖动时间轴或查阅邻近时期。</div>';
+      return;
+    }
+    const leadId = state.primary.id;
+    dom.regimeList.innerHTML = list.map(function (it) { return regimeCardHTML(it, state.year, leadId); }).join('');
+  }
+  function updateCulture(period, phase) {
+    const c = period.culture || { members: [], desc: '' };
+    dom.cultureChips.innerHTML = (c.members || []).map(function (m) { return '<span class="culture-chip">' + escapeHtml(m) + '</span>'; }).join('');
+    dom.cultureDesc.textContent = c.desc || '';
+    dom.cultureCount.textContent = (c.members && c.members.length) ? c.members.length + ' 个文化单元' : '—';
+  }
+  function mappingLabels(period, phase) {
+    if (period.id === 'prc') return DATA.modernTops || [];
+    if (phase && phase.rg && phase.rg.length) {
+      return phase.rg.map(function (r) { return { n: r.n, k: r.k || '', a: r._anchor || r.a, _feature: r }; });
+    }
+    return [];
+  }
+  function updateMapHeader() {
+    const period = state.period;
+    const primary = state.primary;
+    const shortEra = shortEraLabel(primary, state.year);
+    dom.mapEyebrow.textContent = period.name + ' · ' + shortEra;
+    const heading = HEADINGS[period.id] || period.full || period.name;
+    dom.mapHeading.textContent = heading;
+    dom.mapHeading.classList.toggle('is-long', heading.length >= 4 && heading.length <= 5);
+    dom.mapHeading.classList.toggle('is-xlong', heading.length >= 6);
+    const caption = (state.phase && state.phase.cap) ? state.phase.cap : period.summary;
+    dom.phaseCaption.textContent = caption;
+  }
+  function updateLegendMeta() {
+    const period = state.period;
+    const prc = period.id === 'prc';
+    const hasCountyCells = !!(state.layers.counties && state.countyData && state.countyData.bounds && state.countyData.bounds.length);
+    const countyTitle = '县级政区';
+    if (dom.countyLayerTitle) dom.countyLayerTitle.textContent = countyTitle;
+    if (dom.countyLayerSub) {
+      if (prc) dom.countyLayerSub.textContent = '现行省级、地级、县级真实边界';
+      else if (state.year < -221) dom.countyLayerSub.textContent = period.id === 'zhanguo' ? '战国：仅显示可考县邑点' : '分封制，无县级政区';
+      else if (hasCountyCells) dom.countyLayerSub.textContent = '1911 放大显示县级地块 + 县治点';
+      else dom.countyLayerSub.textContent = 'CHGIS 可考县治，逐年过滤';
+    }
+    if (dom.prefLayerTitle) dom.prefLayerTitle.textContent = prc ? '府州界线与名称' : '府州地块与界线';
+    if (dom.prefLayerSub) {
+      if (prc) dom.prefLayerSub.textContent = '现行地级政区界线';
+      else if (hasCountyCells) dom.prefLayerSub.textContent = '1911 放大后以县级地块为主；府州按名称标示';
+      else dom.prefLayerSub.textContent = 'CHGIS 历史多边形；无则留白';
+    }
+    if (dom.legendCountyLabel) dom.legendCountyLabel.textContent = countyTitle;
+    if (dom.legendPrefLabel) dom.legendPrefLabel.textContent = prc ? '府州界线' : '府州地块';
+    if (dom.legendBounds) dom.legendBounds.hidden = !hasCountyCells;
+    if (period.id === 'prc') {
+      const c = state.countyMeta && state.countyMeta.counties;
+      dom.legendMeta.textContent = '现行县级政区' + (c ? ' · ' + c + ' 个' : '') + ' · 含台湾地区';
+    } else if (state.year < -221) {
+      const n = DATA.earlyMeta && DATA.earlyMeta[CFG.earlyCountySnapshot];
+      dom.legendMeta.textContent = (period.id === 'zhanguo') ? ('可考县邑 ' + (n || 0) + ' 处 · 约前300年') : '分封制 · 无郡县';
+    } else if (state.countyData) {
+      const meta = state.countyMeta || {};
+      let txt = '县治 ' + (meta.counties || '0');
+      const prefCount = meta.prefCells || meta.prefBounds;
+      if (prefCount && state.layers.prefectures) txt += ' · 府州 ' + prefCount;
+      if (hasCountyCells && meta.bounds) txt += ' · 县级地块 ' + meta.bounds;
+      if (meta.baseline) txt += ' · 1911（民国暂用）';
+      else txt += ' · 该年 ' + formatYear(meta.lookupYear || state.countyKey);
+      txt += ' · CHGIS V6';
+      dom.legendMeta.textContent = txt;
+    } else {
+      dom.legendMeta.textContent = 'CHGIS V6 · 县级政区与府州地块';
+    }
+  }
+  function updateYearUI(period) {
+    const y = state.year, primary = state.primary;
+    dom.tbPeriod.textContent = period.name + ' · ' + periodRangeLabel(period);
+    dom.tbPrefix.textContent = y < 0 ? '公元前' : '公元';
+    dom.tbYear.textContent = String(Math.abs(y));
+    dom.tbEraShort.textContent = shortEraLabel(primary, y);
+    if (primary) {
+      const r = primary.reign;
+      dom.tbFoot.textContent = period.name + ' · ' + r.name + (r.personal ? ' ' + r.personal : '');
+    } else {
+      dom.tbFoot.textContent = period.summary.slice(0, 26) + '…';
+    }
+    if (document.activeElement !== dom.yearInput) dom.yearInput.value = formatYear(y);
+    const axis = yearToAxis(y);
+    dom.yearSlider.value = String(axis);
+    dom.yearSlider.style.setProperty('--pct', (axis / AXIS_MAX * 100).toFixed(3) + '%');
+    $$('.chip').forEach(function (btn) {
+      const cy = Number(btn.dataset.year);
+      btn.classList.toggle('is-current', cy === y && btn.closest('.period-card') && btn.closest('.period-card').dataset.id === period.id);
+    });
+  }
+  function activatePeriodUI(period) {
+    $$('.period-card').forEach(function (el) { el.classList.toggle('is-active', el.dataset.id === period.id); });
+    $$('.era-seg').forEach(function (el) { el.classList.toggle('is-active', el.dataset.id === period.id); });
+    if (!state.playing && !state.dragging && !isMobile()) {
+      const active = $('.period-card.is-active');
+      if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' });
+    }
+  }
+
+  /* ---------------- building the static interface ---------------- */
+  function buildDynastyRail() {
+    let html = '';
+    CFG.groups.forEach(function (g) {
+      html += '<div class="rail-group-title">' + escapeHtml(g.title) + '</div>';
+      g.ids.forEach(function (id) {
+        const p = PERIOD_BY_ID[id]; if (!p) return;
+        const hier = p.hierarchy.map(function (h) { return '<span class="h-step">' + escapeHtml(h) + '</span>'; }).join('<span class="h-arrow">›</span>');
+        const chips = (p.chips || []).map(function (c) {
+          return '<button type="button" class="chip" data-year="' + c[0] + '"><span class="cy">' + formatYear(c[0]) + '</span><span>' + escapeHtml(c[1]) + '</span></button>';
+        }).join('');
+        html += '<article class="period-card" data-id="' + p.id + '" style="--tint:' + p.tint + '">' +
+          '<button type="button" class="period-head" data-period="' + p.id + '" aria-expanded="false" title="进入' + escapeHtml(p.full) + '">' +
+          '<span class="period-bar"></span>' +
+          '<span class="period-main"><span class="period-name">' + escapeHtml(p.name) + '</span><span class="period-years">' + periodRangeLabel(p) + '</span></span>' +
+          '<span class="period-chev">›</span></button>' +
+          '<div class="period-detail">' +
+          '<p class="period-summary">' + escapeHtml(p.summary) + '</p>' +
+          '<div class="period-hier"><span class="h-label">层级</span>' + hier + '</div>' +
+          '<div class="chips">' + chips + '</div>' +
+          '<p class="period-county-note">' + escapeHtml(p.countyNote || '') + '</p>' +
+          '</div></article>';
+      });
+    });
+    dom.dynastyList.innerHTML = html;
+  }
+  function buildEraBand() {
+    let html = '';
+    PERIODS.forEach(function (p, i) {
+      const next = PERIODS[i + 1];
+      const startY = p.from;
+      const endY = next ? Math.min(p.to, next.from - 1) : p.to;
+      if (endY < startY) return;
+      const a0 = yearToAxis(startY), a1 = yearToAxis(endY);
+      const left = a0 / AXIS_COUNT * 100, width = (a1 - a0 + 1) / AXIS_COUNT * 100;
+      html += '<div class="era-seg" data-id="' + p.id + '" title="' + escapeHtml(p.name + ' ' + periodRangeLabel(p)) + '" style="left:calc(' + left.toFixed(4) + '% + 0.5px);width:calc(' + width.toFixed(4) + '% - 1px);background:' + p.tint + '">' +
+        (width >= 4.2 ? '<span>' + escapeHtml(p.name.replace('·', '')) + '</span>' : '') + '</div>';
+    });
+    dom.eraBand.innerHTML = html;
+    let ticks = '';
+    ERA_BAND_TICKS.forEach(function (t, i) {
+      const pct = yearToAxis(t[0]) / AXIS_MAX * 100;
+      const cls = 'track-tick' + (i === 0 ? ' tick-start' : '') + (i === ERA_BAND_TICKS.length - 1 ? ' tick-end' : '');
+      ticks += '<span class="' + cls + '" style="left:' + pct.toFixed(3) + '%">' + t[1] + '</span>';
+    });
+    dom.trackTicks.innerHTML = ticks;
+  }
+  function bindStaticUI() {
+    dom.yearSlider.min = '0'; dom.yearSlider.max = String(AXIS_MAX);
+    dom.yearSlider.addEventListener('input', function () {
+      state.dragging = true;
+      const y = axisToYear(clamp(Number(dom.yearSlider.value), 0, AXIS_MAX));
+      setYear(y, { source: 'slider', dragging: true });
+    });
+    const endDrag = function () { if (state.dragging) { state.dragging = false; syncPeriodScroll(); } };
+    dom.yearSlider.addEventListener('change', endDrag);
+    dom.yearSlider.addEventListener('pointerup', endDrag);
+    dom.yearSlider.addEventListener('pointercancel', endDrag);
+    dom.yearInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); commitYearInput(); dom.yearInput.blur(); }
+      else if (e.key === 'Escape') { dom.yearInput.value = formatYear(state.year); dom.yearInput.blur(); }
+    });
+    dom.yearInput.addEventListener('blur', function () { dom.yearInput.value = formatYear(state.year); });
+    dom.yearGo.addEventListener('click', function () { commitYearInput(); });
+    dom.yearInput.addEventListener('focus', function () { dom.yearInput.select(); });
+    dom.yearBack.addEventListener('click', function () { stepYear(-1); });
+    dom.yearFwd.addEventListener('click', function () { stepYear(1); });
+    dom.playBtn.addEventListener('click', togglePlay);
+    $$('#speedSeg button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.speed = Number(b.dataset.speed) || 1;
+        $$('#speedSeg button').forEach(function (x) { x.classList.toggle('is-on', x === b); });
+      });
+    });
+    dom.prevPeriod.addEventListener('click', function () { gotoAdjacentPeriod(-1); });
+    dom.nextPeriod.addEventListener('click', function () { gotoAdjacentPeriod(1); });
+    dom.todayBtn.addEventListener('click', function () { stopPlay(); setYear(YMAX, { source: 'today', fit: true }); });
+    dom.brandBtn.addEventListener('click', function () { stopPlay(); goToPeriod(PERIOD_BY_ID[CFG.year.focusPeriod], { year: CFG.year.initial, fit: true }); });
+
+    dom.dynastyList.addEventListener('click', function (e) {
+      const chip = e.target.closest('.chip');
+      if (chip) {
+        e.preventDefault(); e.stopPropagation();
+        const y = Number(chip.dataset.year);
+        stopPlay(); setYear(y, { source: 'chip' });
+        return;
+      }
+      const head = e.target.closest('.period-head');
+      if (head) {
+        const p = PERIOD_BY_ID[head.dataset.period];
+        if (!p) return;
+        stopPlay();
+        if (p.id === state.periodId) {
+          const active = $('.period-card.is-active');
+          if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' });
+        } else {
+          goToPeriod(p, { fit: true });
+        }
+      }
+    });
+    dom.eraBand.addEventListener('click', function (e) {
+      const seg = e.target.closest('.era-seg'); if (!seg) return;
+      const p = PERIOD_BY_ID[seg.dataset.id]; if (!p) return;
+      stopPlay(); goToPeriod(p, { fit: true });
+    });
+
+    // map controls
+    dom.zoomInBtn.addEventListener('click', function () { zoomBy(1.35); });
+    dom.zoomOutBtn.addEventListener('click', function () { zoomBy(1 / 1.35); });
+    dom.fitBtn.addEventListener('click', fitCurrentPeriod);
+    dom.layersBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      const show = dom.layerPanel.hidden;
+      dom.layerPanel.hidden = !show;
+      dom.layersBtn.classList.toggle('is-on', show);
+      dom.layersBtn.setAttribute('aria-expanded', String(show));
+    });
+    document.addEventListener('click', function (e) {
+      if (!dom.layerPanel.hidden && !e.target.closest('#layerPanel') && !e.target.closest('#layersBtn')) {
+        dom.layerPanel.hidden = true; dom.layersBtn.classList.remove('is-on'); dom.layersBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    dom.layerPanel.addEventListener('change', function (e) {
+      const input = e.target.closest('input[data-layer]'); if (!input) return;
+      state.layers[input.dataset.layer] = input.checked;
+      if (!input.checked) {
+        if (input.dataset.layer === 'counties' && state.selected && (state.selected.kind === 'county' || state.selected.kind === 'parcel' || state.selected.kind === 'early')) closePlaceCard();
+        if (input.dataset.layer === 'prefectures' && state.selected && state.selected.kind === 'pref') closePlaceCard();
+      }
+      updateLegendMeta();
+      forgetHover(); requestDraw();
+    });
+
+    // modal
+    dom.aboutBtn.addEventListener('click', openAbout);
+    dom.aboutClose.addEventListener('click', closeAbout);
+    dom.aboutModal.addEventListener('click', function (e) { if (e.target === dom.aboutModal) closeAbout(); });
+
+    // global keys
+    document.addEventListener('keydown', onGlobalKey);
+
+    // resize
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(function () { handleResize(); });
+      ro.observe(dom.mapStage);
+    }
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', function () { setTimeout(handleResize, 120); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) stopPlay(); });
+  }
+  function commitYearInput() {
+    const raw = dom.yearInput.value;
+    let y = parseYearInput(raw);
+    if (y === null) {
+      y = parseYearInput(raw.replace(/[−—–]/g, '-'));
+    }
+    if (y === null) {
+      dom.yearInput.classList.add('is-error');
+      showToast('请输入 ' + formatYear(YMIN) + ' 至 ' + formatYear(YMAX) + ' 之间的年份；西历无公元 0 年');
+      dom.yearInput.value = formatYear(state.year);
+      setTimeout(function () { dom.yearInput.classList.remove('is-error'); }, 500);
+      return;
+    }
+    stopPlay();
+    setYear(y, { source: 'input' });
+  }
+  function stepYear(delta) {
+    stopPlay();
+    const axis = clamp(yearToAxis(state.year) + delta, 0, AXIS_MAX);
+    setYear(axisToYear(axis), { source: 'step' });
+  }
+  function gotoAdjacentPeriod(dir) {
+    const idx = PERIODS.findIndex(function (p) { return p.id === state.periodId; });
+    const target = PERIODS[clamp(idx + dir, 0, PERIODS.length - 1)];
+    if (!target || target.id === state.periodId) return;
+    stopPlay(); goToPeriod(target, { fit: true });
+  }
+  function goToPeriod(period, opts) {
+    opts = opts || {};
+    if (!period) return;
+    stopPlay();
+    const y = opts.year !== undefined ? opts.year : (period.focus !== undefined ? period.focus : period.from);
+    setYear(y, { source: 'period', fit: opts.fit !== false });
+    activePeriodScroll(period);
+  }
+  function activePeriodScroll(period) {
+    if (isMobile()) return;
+    setTimeout(function () {
+      const el = document.querySelector('.period-card[data-id="' + period.id + '"]');
+      if (el && el.scrollIntoView) {
+        try { el.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' }); } catch (e) { el.scrollIntoView(); }
+      }
+    }, 60);
+  }
+  function syncPeriodScroll() { if (!state.dragging) { /* scrolling is managed by activatePeriodUI */ } }
+  function fitCurrentPeriod() {
+    if (!state.phase) return;
+    stopPlay();
+    fitToPeriodContent(state.period, state.phase, { animate: true });
+  }
+
+  /* ---------------- playing ---------------- */
+  function updatePlayUI() {
+    if (!dom.playBtn) return;
+    dom.playBtn.classList.toggle('is-playing', state.playing);
+    dom.playBtn.querySelector('.play-icon').textContent = state.playing ? '❚❚' : '▶';
+    dom.playBtn.querySelector('.play-label').textContent = state.playing ? '暂停演进' : '自动演进';
+    dom.playBtn.title = state.playing ? '暂停自动演进（空格）' : '自动演进（空格）';
+  }
+  function startPlay() {
+    if (state.playing) return;
+    if (state.year >= YMAX) setYear(YMIN, { source: 'play' });
+    state.playing = true; state.playPos = yearToAxis(state.year); state.playLast = performance.now();
+    updatePlayUI();
+    cancelAnimationFrame(state.playRaf);
+    state.playRaf = requestAnimationFrame(playTick);
+  }
+  function stopPlay() {
+    if (!state.playing) { cancelAnimationFrame(state.playRaf); return; }
+    state.playing = false; cancelAnimationFrame(state.playRaf); updatePlayUI();
+  }
+  function togglePlay() { if (state.playing) stopPlay(); else startPlay(); }
+  function playTick(ts) {
+    if (!state.playing) return;
+    const dt = Math.min(120, Math.max(0, ts - state.playLast));
+    state.playLast = ts;
+    const rate = 6.2 * state.speed; // years per second
+    state.playPos = Math.min(AXIS_MAX, state.playPos + rate * dt / 1000);
+    const targetAxis = Math.floor(state.playPos);
+    const targetYear = axisToYear(targetAxis);
+    if (targetYear !== state.year) setYear(targetYear, { source: 'play' });
+    if (targetAxis >= AXIS_MAX) { state.playing = false; updatePlayUI(); return; }
+    state.playRaf = requestAnimationFrame(playTick);
+  }
+
+  /* ---------------- search ---------------- */
+  function buildSearchIndex() {
+    searchIndex = [];
+    PERIODS.forEach(function (p) {
+      searchIndex.push({ kind: 'period', type: '朝代', cls: 'is-period', label: p.full, sub: p.from + '—' + p.to + ' · ' + p.name + '：' + p.summary.slice(0, 44) + '…', year: p.focus, keywords: [p.name, p.full, p.id, p.summary] });
+    });
+    Object.keys(RUL.regimes).forEach(function (id) {
+      const reg = RUL.regimes[id];
+      reg.reigns.forEach(function (reign) {
+        const name = reign.name + (reign.personal ? ' · ' + reign.personal : '');
+        searchIndex.push({
+          kind: 'year', type: '帝王', cls: '', label: name, year: reign.start,
+          sub: (reg.full || reg.name) + ' · ' + (reign.title || '') + ' · ' + formatYearRange(reign.start, reign.end),
+          keywords: [reign.name, reign.personal, reg.name, reg.full, reign.title]
+        });
+        if (reign.eras) {
+          reign.eras.forEach(function (era) {
+            searchIndex.push({
+              kind: 'year', type: '年号', cls: '', label: era.n, year: era.s,
+              sub: (reg.full || reg.name) + ' · ' + reign.name + (reign.personal ? ' ' + reign.personal : '') + ' · ' + formatYear(era.s) + '—' + formatYear(era.e),
+              keywords: [era.n, reg.name, reg.full, reign.name, reign.personal]
+            });
+          });
+        }
+      });
+    });
+  }
+  function suggestionEntries() {
+    const wanted = ['贞观', '开元', '天宝', '康熙', '乾隆', '永乐', '洪武', '绍兴'];
+    const out = [];
+    wanted.forEach(function (n) {
+      const e = searchIndex.find(function (x) { return x.type === '年号' && x.label === n; });
+      if (e) out.push(e);
+    });
+    if (out.length < 8) searchIndex.filter(function (x) { return x.kind === 'period'; }).slice(0, 5).forEach(function (x) { out.push(x); });
+    return out;
+  }
+  function searchEntries(q) {
+    const query = q.trim().toLowerCase();
+    if (!query) return { list: suggestionEntries(), hint: '热门年号与时期' };
+    const parsed = parseYearInput(q);
+    const numericLike = /^(公元前?|前|公元|西元|[-−])?\s*\d{1,4}\s*年?$/.test(q.trim());
+    if (parsed !== null) {
+      const list = [{ kind: 'year', type: '年份', cls: 'is-year', label: formatYearCN(parsed), sub: '跳至 ' + formatYear(parsed) + ' 年 · 查看彼时舆图与帝王', year: parsed }];
+      const exact = searchIndex.filter(function (e) { return e.label.toLowerCase() === query && e.kind === 'year'; }).slice(0, 4);
+      return { list: list.concat(exact), hint: '' };
+    }
+    if (numericLike) {
+      return { list: [], empty: '请输入 ' + formatYear(YMIN) + ' 至 ' + formatYear(YMAX) + ' 之间的年份。西历无公元 0 年。' };
+    }
+    const seen = new Set(), scored = [];
+    for (let i = 0; i < searchIndex.length; i++) {
+      const e = searchIndex[i];
+      const label = e.label.toLowerCase();
+      let score = 0;
+      if (label === query) score = 100;
+      else if (label.indexOf(query) === 0) score = 86;
+      else if (label.indexOf(query) !== -1) score = 68;
+      else if ((e.keywords || []).some(function (k) { return k && String(k).toLowerCase().indexOf(query) !== -1; })) score = 44;
+      else if (e.sub && e.sub.toLowerCase().indexOf(query) !== -1) score = 24;
+      if (score > 0) {
+        const key = e.type + '|' + e.label + '|' + e.year;
+        if (!seen.has(key)) { seen.add(key); scored.push({ e: e, score: score, i: i }); }
+      }
+    }
+    scored.sort(function (a, b) { return b.score - a.score || a.e.year - b.e.year || a.i - b.i; });
+    const list = scored.slice(0, 20).map(function (x) { return x.e; });
+    return { list: list };
+  }
+  function updateSearch(show) {
+    const q = dom.searchInput.value;
+    const res = searchEntries(q);
+    searchView = res.list || []; searchSel = searchView.length ? 0 : -1;
+    let html = '';
+    if (res.hint) html += '<div class="sr-hint">' + escapeHtml(res.hint) + '</div>';
+    if (res.empty) html += '<div class="sr-empty">' + escapeHtml(res.empty) + '</div>';
+    if (searchView.length) {
+      html += searchView.map(function (e, i) {
+        return '<button type="button" class="sr-item' + (i === searchSel ? ' is-sel' : '') + '" data-i="' + i + '" role="option">' +
+          '<span class="sr-type ' + e.cls + '">' + escapeHtml(e.type) + '</span>' +
+          '<span class="sr-body"><span class="sr-label">' + escapeHtml(e.label) + '</span><span class="sr-sub">' + escapeHtml(e.sub || '') + '</span></span></button>';
+      }).join('');
+    }
+    if (!res.hint && !res.empty && !searchView.length) html = '<div class="sr-empty">没有找到匹配的年号或朝代。<br>可试试「贞观」「康熙」「开元」或直接输入年份。</div>';
+    dom.searchResults.innerHTML = html;
+    dom.searchResults.hidden = !(show === true);
+    dom.searchInput.setAttribute('aria-expanded', String(show === true));
+  }
+  function selectSearch(i) {
+    const e = searchView[i]; if (!e) return;
+    closeSearch(true);
+    dom.searchInput.blur();
+    stopPlay();
+    setYear(e.year, { source: 'search', fit: true });
+  }
+  function closeSearch(keepText) {
+    dom.searchResults.hidden = true;
+    dom.searchInput.setAttribute('aria-expanded', 'false');
+    if (!keepText) dom.searchInput.value = '';
+    searchSel = -1;
+  }
+  function bindSearch() {
+    dom.searchInput.addEventListener('focus', function () { updateSearch(true); });
+    dom.searchInput.addEventListener('input', function () { updateSearch(true); });
+    dom.searchInput.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' && searchView.length) { e.preventDefault(); searchSel = (searchSel + 1) % searchView.length; updateSearch(true); }
+      else if (e.key === 'ArrowUp' && searchView.length) { e.preventDefault(); searchSel = (searchSel - 1 + searchView.length) % searchView.length; updateSearch(true); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (searchView.length) selectSearch(searchSel >= 0 ? searchSel : 0); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeSearch(); dom.searchInput.blur(); }
+    });
+    dom.searchResults.addEventListener('mousedown', function (e) {
+      const item = e.target.closest('.sr-item'); if (!item) return;
+      e.preventDefault();
+      selectSearch(Number(item.dataset.i));
+    });
+    dom.searchResults.addEventListener('mousemove', function (e) {
+      const item = e.target.closest('.sr-item'); if (!item) return;
+      const i = Number(item.dataset.i);
+      if (i !== searchSel) { searchSel = i; $$('.sr-item', dom.searchResults).forEach(function (x) { x.classList.toggle('is-sel', Number(x.dataset.i) === i); }); }
+    });
+    document.addEventListener('pointerdown', function (e) {
+      if (dom.searchResults.hidden) return;
+      if (!e.target.closest('#searchBox')) { dom.searchResults.hidden = true; dom.searchInput.setAttribute('aria-expanded', 'false'); }
+    });
+  }
+
+  /* ---------------- modal & keys ---------------- */
+  function openAbout() {
+    aboutReturnFocus = document.activeElement;
+    dom.aboutModal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    if (dom.aboutClose) dom.aboutClose.focus();
+  }
+  function closeAbout() {
+    dom.aboutModal.hidden = true;
+    document.body.style.overflow = '';
+    if (aboutReturnFocus && aboutReturnFocus.focus) { try { aboutReturnFocus.focus(); } catch (e) {} }
+  }
+  function onGlobalKey(e) {
+    const t = e.target, tag = (t && t.tagName || '').toLowerCase(), typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
+    if (e.key === 'Escape') {
+      if (!dom.aboutModal.hidden) { closeAbout(); return; }
+      if (!dom.layerPanel.hidden) { dom.layerPanel.hidden = true; dom.layersBtn.classList.remove('is-on'); dom.layersBtn.setAttribute('aria-expanded', 'false'); return; }
+      if (!dom.placeCard.hidden) { closePlaceCard(); return; }
+    }
+    if (!dom.aboutModal.hidden) return;
+    if (typing) return;
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); dom.searchInput.focus(); dom.searchInput.select(); return; }
+    if (e.code === 'Space') { if (tag === 'button' || tag === 'a' || t.getAttribute('role') === 'button') return; e.preventDefault(); togglePlay(); return; }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepYear(e.shiftKey ? -10 : -1); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepYear(e.shiftKey ? 10 : 1); return; }
+    if (e.key === 'PageUp') { e.preventDefault(); gotoAdjacentPeriod(-1); return; }
+    if (e.key === 'PageDown') { e.preventDefault(); gotoAdjacentPeriod(1); return; }
+    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); fitCurrentPeriod(); return; }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.3); return; }
+    if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(1 / 1.3); return; }
+  }
+
+  /* ---------------- map engine ---------------- */
+  function mapSize() {
+    const r = dom.mapStage.getBoundingClientRect();
+    return { w: Math.max(1, Math.round(r.width)), h: Math.max(1, Math.round(r.height)) };
+  }
+  function handleResize() {
+    if (!dom.mapCanvas) return;
+    const size = mapSize();
+    if (size.w < 2 || size.h < 2) return;
+    state.w = size.w; state.h = size.h; dom.mapCanvas.width = Math.round(size.w * state.dpr); dom.mapCanvas.height = Math.round(size.h * state.dpr);
+    state.refScale = computeFit(EAST_BOUNDS, 26, size.w, size.h).scale;
+    if (state.autoView && state.fitTarget) {
+      const v = computeFit(state.fitTarget.bounds, state.fitTarget.padding, size.w, size.h);
+      state.view = v; state.viewW = size.w; state.viewH = size.h;
+    } else if (!state.view.scale) {
+      state.view = computeFit(EAST_BOUNDS, 26, size.w, size.h); state.viewW = size.w; state.viewH = size.h;
+    } else {
+      // keep the geographic center while the viewport changes
+      const oldW = state.viewW || size.w, oldH = state.viewH || size.h;
+      const cx = state.view.cx + 0, cy = state.view.cy;
+      state.view = { cx: cx, cy: cy, scale: state.view.scale * Math.min(size.w / oldW, size.h / oldH) };
+      state.viewW = size.w; state.viewH = size.h;
+    }
+    requestDraw();
+  }
+  function initMapEngine() {
+    dom.mapCanvas = $('#mapCanvas'); dom.ctx = dom.mapCanvas.getContext('2d');
+    dom.mapStage = $('#mapStage');
+    state.dpr = Math.min(window.devicePixelRatio || 1, 2.2);
+    try { state.dpr = Math.max(state.dpr, 1); } catch (e) {}
+    makePatterns();
+    bindMapEvents();
+    handleResize();
+    prepareGeo();
+  }
+  function makePatterns() {
+    // water ripples
+    const wc = document.createElement('canvas'); wc.width = 96; wc.height = 56;
+    const w = wc.getContext('2d');
+    w.strokeStyle = 'rgba(70,96,89,.11)'; w.lineWidth = 1; w.lineCap = 'round';
+    for (let row = 0; row < 3; row++) {
+      const y = 12 + row * 18;
+      for (let x = -12; x < 110; x += 32) {
+        w.beginPath(); w.moveTo(x + 8, y + 3);
+        w.bezierCurveTo(x + 14, y - 4, x + 20, y - 4, x + 25, y + 1);
+        w.stroke();
+      }
+    }
+    state.waterPattern = wc;
+    // culture hatch
+    const cc = document.createElement('canvas'); cc.width = 12; cc.height = 12;
+    const c = cc.getContext('2d');
+    c.strokeStyle = 'rgba(192,146,62,.62)'; c.lineWidth = 1.15; c.lineCap = 'square';
+    for (let k = -12; k < 24; k += 6) {
+      c.beginPath(); c.moveTo(k, 12); c.lineTo(k + 12, 0); c.stroke();
+    }
+    state.culturePattern = cc;
+  }
+  function bindMapEvents() {
+    const canvas = dom.mapCanvas;
+    canvas.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      stopAnim();
+      hideTooltip();
+      closeLayerPanel();
+      const r = canvas.getBoundingClientRect();
+      state.autoView = false;
+      state.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, cx: state.view.cx, cy: state.view.cy, scale: state.view.scale, moved: false };
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      dom.mapStage.classList.add('is-dragging');
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      const r = canvas.getBoundingClientRect();
+      state.pointer.x = e.clientX - r.left; state.pointer.y = e.clientY - r.top;
+      if (state.drag && e.pointerId === state.drag.id) {
+        const dx = e.clientX - state.drag.sx, dy = e.clientY - state.drag.sy;
+        if (!state.drag.moved && Math.abs(dx) + Math.abs(dy) > 3) { state.drag.moved = true; hideTooltip(); }
+        if (state.drag.moved) {
+          const v = state.view;
+          state.view.cx = state.drag.cx - dx / state.drag.scale;
+          state.view.cy = state.drag.cy + dy / state.drag.scale;
+          requestDraw();
+        }
+        return;
+      }
+      if (e.pointerType === 'touch') return;
+      scheduleHover();
+    });
+    const endDrag = function (e) {
+      if (!state.drag || e.pointerId !== state.drag.id) return;
+      const d = state.drag; state.drag = null;
+      dom.mapStage.classList.remove('is-dragging');
+      try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+      if (!d.moved) {
+        const r = canvas.getBoundingClientRect();
+        handleMapClick(e.clientX - r.left, e.clientY - r.top, e);
+      } else {
+        state.autoView = false;
+      }
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('pointerleave', function () { if (!state.drag) { hideTooltip(); forgetHover(); } });
+    canvas.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0013);
+      zoomAt(e.clientX, e.clientY, factor);
+    }, { passive: false });
+    canvas.addEventListener('dblclick', function (e) { e.preventDefault(); zoomAt(e.clientX, e.clientY, 1.7); });
+    canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+  function closeLayerPanel() {
+    if (!dom.layerPanel.hidden) { dom.layerPanel.hidden = true; dom.layersBtn.classList.remove('is-on'); dom.layersBtn.setAttribute('aria-expanded', 'false'); }
+  }
+  function stopAnim() { if (state.anim) { cancelAnimationFrame(state.anim.raf); state.anim = null; } }
+  function animateView(target, duration) {
+    stopAnim();
+    if (REDUCED || !duration) { state.view = { cx: target.cx, cy: target.cy, scale: target.scale }; requestDraw(); return; }
+    const from = { cx: state.view.cx, cy: state.view.cy, scale: state.view.scale };
+    const start = performance.now();
+    const a = { raf: 0 };
+    state.anim = a;
+    function tick(ts) {
+      if (state.anim !== a) return;
+      const t = clamp((ts - start) / duration, 0, 1), e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      state.view = { cx: from.cx + (target.cx - from.cx) * e, cy: from.cy + (target.cy - from.cy) * e, scale: from.scale + (target.scale - from.scale) * e };
+      requestDraw();
+      if (t < 1) a.raf = requestAnimationFrame(tick); else state.anim = null;
+    }
+    a.raf = requestAnimationFrame(tick);
+  }
+  function fitToPeriodContent(period, ph, opts) {
+    opts = opts || {};
+    if (!period) return;
+    let bounds;
+    if (period.id === 'prc') {
+      bounds = [72, 14.5, 135.5, 54.5];
+    } else {
+      const keys = (period.culture && period.culture.match) || [];
+      const includeRivals = RIVAL_CULTURE_IDS.indexOf(period.id) !== -1;
+      const feats = [];
+      if (ph) {
+        ph.po.forEach(function (f) {
+          if (!f._polysP || !f._polysP.length) return;
+          if (f.r === 'neighbor') {
+            if (!keys.some(function (k) { return (f.n || '').indexOf(k) !== -1; })) return;
+          }
+          feats.push(f);
+        });
+      }
+      if (!feats.length && ph) feats = ph.po.slice();
+      if (feats.length) {
+        let b = [Infinity, Infinity, -Infinity, -Infinity];
+        feats.forEach(function (f) {
+          const bl = f._bl; if (!bl || !isFinite(bl[0])) return;
+          b[0] = Math.min(b[0], bl[0]); b[1] = Math.min(b[1], bl[1]); b[2] = Math.max(b[2], bl[2]); b[3] = Math.max(b[3], bl[3]);
+        });
+        if (!isFinite(b[0])) bounds = EAST_BOUNDS;
+        else bounds = [Math.max(60, b[0] - 2), Math.max(-3, b[1] - 2), Math.min(152, b[2] + 2), Math.min(58, b[3] + 2)];
+      } else bounds = EAST_BOUNDS;
+      if (period.id === 'qing' || period.id === 'yuan') bounds = [Math.max(60, bounds[0]), Math.max(-3, bounds[1]), Math.min(148, bounds[2]), Math.min(56, bounds[3])];
+    }
+    const padding = opts.padding !== undefined ? opts.padding : (isMobile() ? 22 : 38);
+    state.fitTarget = { bounds: bounds, padding: padding };
+    const target = computeFit(bounds, padding, state.w, state.h);
+    state.autoView = true;
+    animateView(target, opts.animate === false || opts.initial ? 0 : 620);
+  }
+  function zoomAt(clientX, clientY, factor) {
+    stopAnim();
+    const r = dom.mapCanvas.getBoundingClientRect();
+    const px = clientX - r.left, py = clientY - r.top;
+    const v = state.view, w = state.w, h = state.h;
+    const wx = v.cx + (px - w / 2) / v.scale, wy = v.cy - (py - h / 2) / v.scale;
+    const minScale = state.refScale * 0.62, maxScale = state.refScale * 60;
+    const ns = clamp(v.scale * factor, minScale, maxScale);
+    const ncx = wx - (px - w / 2) / ns, ncy = wy + (py - h / 2) / ns;
+    state.view = { cx: ncx, cy: ncy, scale: ns }; state.autoView = false; state.fitTarget = null;
+    hideTooltip(); forgetHover(); requestDraw();
+  }
+  function zoomBy(factor) {
+    stopAnim();
+    const v = state.view;
+    const minScale = state.refScale * 0.62, maxScale = state.refScale * 60;
+    state.view = { cx: v.cx, cy: v.cy, scale: clamp(v.scale * factor, minScale, maxScale) };
+    state.autoView = false; state.fitTarget = null; hideTooltip(); forgetHover(); requestDraw();
+  }
+  function getZoomFactor() { return state.refScale ? state.view.scale / state.refScale : 1; }
+  function worldAt(px, py) {
+    const v = state.view;
+    return [v.cx + (px - state.w / 2) / v.scale, v.cy - (py - state.h / 2) / v.scale];
+  }
+  function screenOfProjected(x, y) {
+    const v = state.view;
+    return [(x - v.cx) * v.scale + state.w / 2, state.h / 2 - (y - v.cy) * v.scale];
+  }
+  function screenOfLonLat(lon, lat) { const p = project(lon, lat); return screenOfProjected(p[0], p[1]); }
+  function screenBBox(f) {
+    const bp = f._bp, v = state.view;
+    return [(bp[0] - v.cx) * v.scale + state.w / 2, state.h / 2 - (bp[3] - v.cy) * v.scale, (bp[2] - v.cx) * v.scale + state.w / 2, state.h / 2 - (bp[1] - v.cy) * v.scale];
+  }
+  function visibleFeature(f, margin) {
+    const b = screenBBox(f); const m = margin === undefined ? 70 : margin;
+    return !(b[2] < -m || b[0] > state.w + m || b[3] < -m || b[1] > state.h + m);
+  }
+
+  function requestDraw() {
+    if (state.drawRaf) return;
+    state.drawRaf = requestAnimationFrame(function () { state.drawRaf = 0; draw(); });
+  }
+  function pathForFeature(ctx, f) {
+    const P = f._polysP, v = state.view, s = v.scale, cx = v.cx, cy = v.cy, ox = state.w / 2, oy = state.h / 2;
+    for (let pi = 0; pi < P.length; pi++) {
+      const poly = P[pi];
+      for (let ri = 0; ri < poly.length; ri++) {
+        const ring = poly[ri];
+        for (let i = 0; i < ring.length; i++) {
+          const x = (ring[i][0] - cx) * s + ox, y = oy - (ring[i][1] - cy) * s;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+      }
+    }
+  }
+  function tracePolyPath(ctx, poly) {
+    const v = state.view, s = v.scale, cx = v.cx, cy = v.cy, ox = state.w / 2, oy = state.h / 2;
+    for (let ri = 0; ri < poly.length; ri++) {
+      const ring = poly[ri];
+      for (let i = 0; i < ring.length; i++) {
+        const x = (ring[i][0] - cx) * s + ox, y = oy - (ring[i][1] - cy) * s;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+    }
+  }
+  function fillFeature(ctx, f, style, alpha) {
+    if (!f._polysP) return;
+    ctx.save(); ctx.fillStyle = style; ctx.globalAlpha = alpha;
+    for (let pi = 0; pi < f._polysP.length; pi++) {
+      ctx.beginPath(); tracePolyPath(ctx, f._polysP[pi]); ctx.fill('evenodd');
+    }
+    ctx.restore();
+  }
+  function cultureFeatures(phase, period) {
+    if (!phase) return [];
+    const keys = (period.culture && period.culture.match) || [];
+    const includeRivals = RIVAL_CULTURE_IDS.indexOf(period.id) !== -1;
+    return phase.po.filter(function (f) {
+      if (f.r === 'main') return true;
+      if (includeRivals && f.r === 'rival') return true;
+      if (keys.some(function (k) { return (f.n || '').indexOf(k) !== -1; })) return true;
+      return false;
+    });
+  }
+  function roleOrder(f) { return f.r === 'neighbor' ? 0 : (f.r === 'protectorate' ? 1 : (f.r === 'rival' ? 2 : 3)); }
+
+  function draw() {
+    if (!dom.ctx || !state.w) return;
+    const ctx = dom.ctx, w = state.w, h = state.h, v = state.view;
+    if (!v.scale) return;
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const zoom = getZoomFactor();
+    const phase = state.phase, period = state.period, layers = state.layers;
+    const gc = state.geo;
+
+    // water
+    ctx.fillStyle = '#d9d5c6'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = ctx.createPattern(state.waterPattern, 'repeat'); ctx.fillRect(0, 0, w, h);
+
+    // land base
+    if (gc && gc.land) {
+      ctx.beginPath();
+      for (let i = 0; i < gc.land.length; i++) {
+        const L = gc.land[i], bb = L.bb;
+        if ((bb[2] - v.cx) * v.scale + w / 2 < -40 || (bb[0] - v.cx) * v.scale + w / 2 > w + 40 || h / 2 - (bb[3] - v.cy) * v.scale < -40 || h / 2 - (bb[1] - v.cy) * v.scale > h + 40) continue;
+        const p = L.p;
+        for (let k = 0; k < p.length; k++) {
+          const x = (p[k][0] - v.cx) * v.scale + w / 2, y = h / 2 - (p[k][1] - v.cy) * v.scale;
+          if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = '#e9e1cf'; ctx.fill('nonzero');
+      ctx.strokeStyle = 'rgba(43,54,47,.24)'; ctx.lineWidth = 0.8; ctx.stroke();
+    }
+
+    // lakes
+    if (gc && gc.lakes && gc.lakes.length) {
+      ctx.beginPath();
+      for (let i = 0; i < gc.lakes.length; i++) {
+        const L = gc.lakes[i], bb = L.bb, p = L.p;
+        if ((bb[2] - v.cx) * v.scale + w / 2 < -20 || (bb[0] - v.cx) * v.scale + w / 2 > w + 20 || h / 2 - (bb[3] - v.cy) * v.scale < -20 || h / 2 - (bb[1] - v.cy) * v.scale > h + 20) continue;
+        for (let k = 0; k < p.length; k++) { const x = (p[k][0] - v.cx) * v.scale + w / 2, y = h / 2 - (p[k][1] - v.cy) * v.scale; if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+        ctx.closePath();
+      }
+      ctx.fillStyle = 'rgba(130,158,160,.22)'; ctx.fill('nonzero');
+      ctx.strokeStyle = 'rgba(74,105,110,.24)'; ctx.lineWidth = 0.6; ctx.stroke();
+    }
+
+    drawPolities(ctx, phase, period, zoom, layers);
+
+    // cultural sphere overlay
+    if (layers.culture && phase) {
+      const cfeat = cultureFeatures(phase, period);
+      if (cfeat.length) {
+        const pattern = ctx.createPattern(state.culturePattern, 'repeat');
+        const hatchAlpha = period.id === 'prc' ? 0.4 : 0.28;
+        ctx.save();
+        for (let ci = 0; ci < cfeat.length; ci++) {
+          const cf = cfeat[ci];
+          if (!visibleFeature(cf, 90)) continue;
+          fillFeature(ctx, cf, pattern, hatchAlpha);
+        }
+        ctx.globalAlpha = 0.72; ctx.strokeStyle = 'rgba(164,119,40,.62)'; ctx.lineWidth = 1.25; ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        cfeat.forEach(function (f) { if (visibleFeature(f, 90)) pathForFeature(ctx, f); });
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // rivers
+    if (layers.rivers && gc && gc.rivers) {
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < gc.rivers.length; i++) {
+        const rv = gc.rivers[i], lines = rv.lines;
+        for (let li = 0; li < lines.length; li++) {
+          const ln = lines[li];
+          let started = false;
+          for (let k = 0; k < ln.length; k++) {
+            const x = (ln[k][0] - v.cx) * v.scale + w / 2, y = h / 2 - (ln[k][1] - v.cy) * v.scale;
+            if (x < -80 || x > w + 80 || y < -80 || y > h + 80) { started = false; continue; }
+            if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+          }
+        }
+      }
+      ctx.strokeStyle = 'rgba(68,111,122,.36)'; ctx.lineWidth = zoom > 2.6 ? 1.15 : 0.8; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
+      ctx.restore();
+    }
+
+    // region boundaries from the atlas hand-drawn high-level polygons
+    if (phase && phase.rg && phase.rg.length && period.id !== 'prc') {
+      ctx.save();
+      ctx.beginPath();
+      phase.rg.forEach(function (r) { if (visibleFeature(r, 80)) pathForFeature(ctx, r); });
+      ctx.strokeStyle = 'rgba(246,241,229,.52)'; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.strokeStyle = 'rgba(53,59,49,.34)'; ctx.lineWidth = 0.9; ctx.setLineDash([5, 3]); ctx.stroke();
+      ctx.restore();
+    }
+
+    // county / prefecture cells and boundaries
+    if (state.countyData && (layers.counties || layers.prefectures)) drawCounties(ctx, zoom, layers, period);
+    if (state.period && state.period.id === 'zhanguo' && state.year < -221) drawEarlyPoints(ctx, zoom);
+
+    // highlight selected & hovered county
+    drawHighlights(ctx);
+
+    // labels & place markers
+    drawLabels(ctx, zoom, layers, phase, period);
+    updateScaleBar();
+    if (dom.mapHint) dom.mapHint.classList.toggle('is-hidden', zoom >= 1.75);
+    updateHoverCursor();
+  }
+
+  function drawPolities(ctx, phase, period, zoom, layers) {
+    if (!phase) return;
+    const arr = phase.po.slice().sort(function (a, b) { return roleOrder(a) - roleOrder(b); });
+    const v = state.view, w = state.w, h = state.h;
+    for (let i = 0; i < arr.length; i++) {
+      const f = arr[i];
+      const role = f.r || 'neighbor';
+      const isCulture = layers.culture && ((period.culture.match || []).some(function (k) { return (f.n || '').indexOf(k) !== -1; }) || ((RIVAL_CULTURE_IDS.indexOf(period.id) !== -1) && role === 'rival'));
+      if (role === 'neighbor' && !layers.neighbors && !isCulture) continue;
+      if (!visibleFeature(f, 110)) continue;
+      let fill, alpha, stroke, lw, dash = null;
+      if (role === 'neighbor') {
+        fill = 'rgba(124,137,121,1)'; alpha = period.id === 'prc' ? 0.27 : 0.24; stroke = 'rgba(49,59,53,.23)'; lw = 0.8;
+      } else if (role === 'protectorate') {
+        fill = f.t || period.tint; alpha = 0.32; stroke = rgba(f.t || period.tint, 0.55); lw = 1.0; dash = [4, 3];
+      } else if (role === 'rival') {
+        fill = f.t || fallbackColor(f.n || ''); alpha = 0.73; stroke = 'rgba(38,44,38,.52)'; lw = 1.15;
+      } else {
+        fill = f.t || period.tint; alpha = period.id === 'prc' ? 0.58 : 0.84; stroke = 'rgba(31,39,33,.62)'; lw = 1.35;
+      }
+      fillFeature(ctx, f, fill, alpha);
+      ctx.beginPath(); pathForFeature(ctx, f);
+      ctx.globalAlpha = 1; ctx.strokeStyle = stroke; ctx.lineWidth = lw; if (dash) ctx.setLineDash(dash); else ctx.setLineDash([]);
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+
+  function drawSeatDot(ctx, x, y, r) {
+    ctx.moveTo(x + r, y);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+
+  // CK3-like historical cells: the polygons are real CHGIS geometry, never a
+  // synthesized Voronoi tiling. Small translucent parchment overlays give the
+  // subdivisions a readable, coherent patchwork without inventing borders.
+  const COUNTY_CELL_MIN_ZOOM = 4.5;
+  const CELL_SHIFTS = [
+    [0, 0, 5], [12, 4, 10], [-12, -5, -3],
+    [23, -3, 13], [-23, 5, -2], [6, 8, -9],
+  ];
+  const cellPaletteCache = Object.create(null);
+  function hexToHsl(hex) {
+    let s = String(hex || '#b8862b').replace('#', '');
+    if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+    const r = parseInt(s.slice(0, 2), 16) / 255, g = parseInt(s.slice(2, 4), 16) / 255, b = parseInt(s.slice(4, 6), 16) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+    let h = 0, sat = 0;
+    if (max !== min) {
+      const d = max - min;
+      sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+    }
+    return { h: h, s: sat * 100, l: l * 100 };
+  }
+  function getCellPalette(period) {
+    const tint = (period && period.tint) || '#b8862b';
+    if (cellPaletteCache[tint]) return cellPaletteCache[tint];
+    const base = hexToHsl(tint);
+    const palette = CELL_SHIFTS.map(function (sh) {
+      const h = (base.h + sh[0] + 360) % 360;
+      const s = Math.max(0, Math.min(100, base.s + sh[1]));
+      const l = Math.max(0, Math.min(100, base.l + sh[2]));
+      return 'hsla(' + h.toFixed(1) + ',' + s.toFixed(1) + '%,' + l.toFixed(1) + '%,0.46)';
+    });
+    cellPaletteCache[tint] = palette;
+    return palette;
+  }
+  function cellHashLevel(s) {
+    let h = 2166136261;
+    s = String(s || '');
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0) % CELL_SHIFTS.length;
+  }
+  function cellLevel(f, key) {
+    if (f._cellLevel === undefined) f._cellLevel = cellHashLevel(key);
+    return f._cellLevel;
+  }
+  function cellFill(f, key, palette) {
+    return palette[cellLevel(f, key)];
+  }
+  function fillCell(ctx, f, style) {
+    ctx.beginPath(); pathForFeature(ctx, f); ctx.fillStyle = style; ctx.fill('evenodd');
+  }
+  function prefHitList(cd) {
+    if (!cd) return [];
+    if (cd.prefHit) return cd.prefHit;
+    const list = (cd.prefCells && cd.prefCells.length) ? cd.prefCells : ((cd.prefs || []).filter(function (f) { return f.g; }));
+    cd.prefHit = list;
+    return list;
+  }
+  function countCountySeatsIn(f) {
+    if (!state.countyData || !state.countyData.counties) return 0;
+    let n = 0, cs = state.countyData.counties;
+    for (let i = 0; i < cs.length; i++) {
+      const c = cs[i];
+      if (c.xy && pointInFeature(f, c.xy)) n++;
+    }
+    return n;
+  }
+  function seatForParcel(b, cd) {
+    if (b._seat && cd.counties && cd.counties.indexOf(b._seat) !== -1) return b._seat;
+    if (!cd.counties || !cd.counties.length) return null;
+    let any = null, near = null, nearD = 0.09;
+    const bx = b.xy ? b.xy[0] : (b._anchor ? b._anchor[0] : null);
+    const by = b.xy ? b.xy[1] : (b._anchor ? b._anchor[1] : null);
+    for (let i = 0; i < cd.counties.length; i++) {
+      const c = cd.counties[i]; if (!c.xy) continue;
+      const inside = pointInFeature(b, c.xy);
+      if (inside) {
+        if (c.n === b.n) { b._seat = c; return c; }
+        if (!any) any = c;
+      }
+      if (bx !== null && c.n === b.n) {
+        const dx = c.xy[0] - bx, dy = c.xy[1] - by, d = dx * dx + dy * dy;
+        if (d < nearD) { nearD = d; near = c; }
+      }
+    }
+    if (near) { b._seat = near; return near; }
+    if (any) { b._seat = any; return any; }
+    return null;
+  }
+
+  function drawCounties(ctx, zoom, layers, period) {
+    const cd = state.countyData, v = state.view, w = state.w, h = state.h;
+    const modern = state.countyKey === 'modern';
+    const showCounties = layers.counties;
+    const hasCountyCells = !modern && showCounties && zoom >= COUNTY_CELL_MIN_ZOOM && cd.bounds && cd.bounds.length > 0;
+    const prefCells = !modern ? cd.prefCells : null;
+    const cellPalette = getCellPalette(period);
+
+    if (modern) {
+      // Modern subdivisions are a real, current administrative layer.
+      if (showCounties) {
+        ctx.beginPath();
+        for (let i = 0; i < cd.counties.length; i++) {
+          const f = cd.counties[i]; if (!visibleFeature(f, 20)) continue; pathForFeature(ctx, f);
+        }
+        ctx.fillStyle = rgba(period.tint, 0.075); ctx.fill('evenodd');
+        ctx.save();
+        ctx.strokeStyle = 'rgba(44,52,45,.33)';
+        ctx.lineWidth = zoom > 5 ? 0.9 : (zoom > 2.6 ? 0.62 : 0.48);
+        ctx.lineJoin = 'round';
+        for (let i = 0; i < cd.counties.length; i++) {
+          const f = cd.counties[i]; if (!visibleFeature(f, 10)) continue;
+          ctx.beginPath(); pathForFeature(ctx, f); ctx.stroke();
+        }
+        ctx.restore();
+      }
+      if (layers.prefectures && cd.prefs) {
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < cd.prefs.length; i++) {
+          const f = cd.prefs[i]; if (!f.g || !f._polysP || !f._polysP.length) continue;
+          if (!visibleFeature(f, 20)) continue;
+          pathForFeature(ctx, f);
+        }
+        ctx.strokeStyle = 'rgba(38,47,40,.5)'; ctx.lineWidth = zoom > 3.2 ? 1.55 : 1.1; ctx.lineJoin = 'round'; ctx.stroke();
+        ctx.restore();
+      }
+      return;
+    }
+
+    // 1. Prefecture cells, under the finer county cells.  They are filled only
+    //    when the layer is on; lines are handled in step 3.
+    if (layers.prefectures) {
+      const fillSource = prefCells && prefCells.length ? prefCells : cd.prefs;
+      if (fillSource && fillSource.length) {
+        if (prefCells && hasCountyCells) {
+          // At 1911 the county cells already form the main mosaic.  A uniform,
+          // very light base wash fills the prefecture gaps without adding an
+          // independently simplified prefecture line that could cross them.
+          ctx.save();
+          ctx.beginPath();
+          for (let i = 0; i < prefCells.length; i++) {
+            const p = prefCells[i]; if (!p.g || !visibleFeature(p, 20)) continue;
+            pathForFeature(ctx, p);
+          }
+          ctx.fillStyle = 'rgba(255,248,235,0.026)'; ctx.fill('evenodd');
+          ctx.restore();
+        } else {
+          ctx.save();
+          for (let i = 0; i < fillSource.length; i++) {
+            const p = fillSource[i]; if (!p.g || !p._polysP || !p._polysP.length) continue;
+            if (!visibleFeature(p, 20)) continue;
+            fillCell(ctx, p, cellFill(p, p.n, cellPalette));
+          }
+          ctx.restore();
+        }
+      }
+    }
+
+    // 2. 1911 county cells: real CHGIS polygons, cleaned/simplified with
+    //    topology awareness.  They are clickable and never generated from
+    //    county seats.
+    if (hasCountyCells) {
+      ctx.save();
+      // The cleaned 1911 coverage is non-overlapping, so cells can be filled
+      // in one path per palette level instead of one path per cell.  This is
+      // what keeps a 1,971-cell mosaic draggable at interactive frame rates.
+      const buckets = [[], [], [], [], [], []];
+      for (let i = 0; i < cd.bounds.length; i++) {
+        const b = cd.bounds[i]; if (!visibleFeature(b, 30)) continue;
+        buckets[cellLevel(b, b.p || b.n)].push(b);
+      }
+      for (let l = 0; l < buckets.length; l++) {
+        const arr = buckets[l]; if (!arr.length) continue;
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i++) pathForFeature(ctx, arr[i]);
+        ctx.fillStyle = cellPalette[l]; ctx.fill('evenodd');
+      }
+      // stroke all cells in one path; shared topology was cleaned offline
+      ctx.beginPath();
+      for (let i = 0; i < cd.bounds.length; i++) {
+        const b = cd.bounds[i]; if (!visibleFeature(b, 30)) continue;
+        pathForFeature(ctx, b);
+      }
+      ctx.strokeStyle = 'rgba(58,41,23,.46)';
+      ctx.lineWidth = zoom > 5 ? 0.95 : zoom > 2.4 ? 0.65 : 0.45;
+      ctx.lineJoin = 'round'; ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Prefecture outlines.  At 1911, when county cells are visible, the
+    //    boundary is implicit in the parent-coloured mosaic; skipping the
+    //    independent prefecture stroke avoids the old "two layers do not
+    //    coincide" visual problem.  With county cells hidden, prefecture
+    //    cells remain available as a coarser interactive fallback.
+    if (layers.prefectures) {
+      const strokeSource = prefCells && prefCells.length ? prefCells : cd.prefs;
+      const skipPrefStroke = !!(prefCells && hasCountyCells);
+      if (strokeSource && strokeSource.length && !skipPrefStroke) {
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < strokeSource.length; i++) {
+          const f = strokeSource[i]; if (!f.g || !f._polysP || !f._polysP.length) continue;
+          if (!visibleFeature(f, 20)) continue;
+          pathForFeature(ctx, f);
+        }
+        ctx.strokeStyle = 'rgba(38,47,40,.5)';
+        ctx.lineWidth = zoom > 3.2 ? 1.55 : 1.1; ctx.lineJoin = 'round'; ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 4. County seats (real CHGIS point records).
+    if (showCounties) {
+      const r = zoom >= 6 ? 3.0 : zoom >= 3 ? 2.45 : zoom >= 1.6 ? 1.85 : 1.15;
+      const fillA = zoom >= 2.75 ? 0.85 : zoom >= 1.6 ? 0.72 : 0.5;
+      const strokeA = zoom >= 2.75 ? 0.82 : zoom >= 1.6 ? 0.65 : 0.5;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < cd.counties.length; i++) {
+        const f = cd.counties[i]; if (!f.xy) continue;
+        const q = project(f.xy[0], f.xy[1]);
+        const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+        if (x < -6 || x > w + 6 || y < -6 || y > h + 6) continue;
+        drawSeatDot(ctx, x, y, r);
+      }
+      ctx.fillStyle = 'rgba(84,57,32,' + fillA + ')';
+      ctx.strokeStyle = 'rgba(252,247,236,' + strokeA + ')'; ctx.lineWidth = zoom >= 2.75 ? 0.85 : 0.45;
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawEarlyPoints(ctx, zoom) {
+    const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot];
+    if (!pts) return;
+    const v = state.view, w = state.w, h = state.h;
+    ctx.save();
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], xy = p.xy; const q = project(xy[0], xy[1]);
+      const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+      if (x < -20 || x > w + 20 || y < -20 || y > h + 20) continue;
+      ctx.fillStyle = 'rgba(108,74,44,.85)'; ctx.strokeStyle = 'rgba(250,246,236,.85)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x, y, zoom > 2 ? 3.2 : 2.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawHighlights(ctx) {
+    const v = state.view, w = state.w, h = state.h;
+    function outline(f, fill, stroke, width) {
+      if (!f) return;
+      if (!f._polysP || !f._polysP.length) {
+        if (!f.xy) return;
+        const q = project(f.xy[0], f.xy[1]);
+        const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+        ctx.save(); ctx.beginPath(); ctx.arc(x, y, 6.2 + width * 1.15, 0, Math.PI * 2);
+        if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+        ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.stroke(); ctx.restore();
+        return;
+      }
+      ctx.save(); ctx.beginPath(); pathForFeature(ctx, f);
+      if (fill) { ctx.fillStyle = fill; ctx.fill('evenodd'); }
+      ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
+    }
+    const tint = state.period ? state.period.tint : '#b8862b';
+    if (state.selected) {
+      if (state.selected.kind === 'county' && state.selected.layer === 'county') {
+        if (state.selected.parcel) {
+          outline(state.selected.parcel, rgba(tint, 0.20), 'rgba(251,243,226,.98)', 3.0);
+          outline(state.selected.parcel, null, rgba(tint, 0.95), 1.8);
+          outline(state.selected.feature, null, 'rgba(253,247,234,.95)', 2.2);
+        } else {
+          outline(state.selected.feature, rgba(tint, 0.22), 'rgba(251,243,226,.96)', 3.2);
+          outline(state.selected.feature, null, rgba(tint, 0.95), 1.8);
+        }
+      } else if (state.selected.kind === 'pref' || state.selected.kind === 'parcel') {
+        outline(state.selected.feature, rgba(tint, 0.16), 'rgba(251,243,226,.96)', 2.8);
+        outline(state.selected.feature, null, rgba(tint, 0.92), 1.6);
+      }
+    }
+    if (state.hover) {
+      if (state.hover.kind === 'county' && state.hover.layer === 'county') {
+        if (state.hover.parcel) outline(state.hover.parcel, rgba(tint, 0.10), 'rgba(253,247,234,.92)', 2.2);
+        else outline(state.hover.feature, rgba(tint, 0.13), 'rgba(253,247,234,.95)', 2.8);
+      }
+      else if (state.hover.kind === 'pref' || state.hover.kind === 'parcel') outline(state.hover.feature, rgba(tint, 0.11), 'rgba(253,247,234,.92)', 2.0);
+      else if (state.hover.kind === 'county') outline(state.hover.feature, null, 'rgba(253,247,234,.9)', 2.3);
+      else if (state.hover.kind === 'region') outline(state.hover.feature, rgba(184,134,43,.07), 'rgba(184,134,43,.6)', 1.4);
+      else if (state.hover.kind === 'polity') outline(state.hover.feature, null, 'rgba(250,245,232,.55)', 1.5);
+    }
+  }
+
+  function addCand(list, o) {
+    if (!o || !o.text || !o.anchor) return;
+    list.push(o);
+  }
+  function drawLabels(ctx, zoom, layers, phase, period) {
+    const w = state.w, h = state.h, v = state.view;
+    const cands = [];
+    const isModernLike = period.id === 'prc';
+    if (phase) {
+      // polities
+      phase.po.forEach(function (f) {
+        const role = f.r || 'neighbor';
+        const isCulture = layers.culture && ((period.culture.match || []).some(function (k) { return (f.n || '').indexOf(k) !== -1; }) || ((RIVAL_CULTURE_IDS.indexOf(period.id) !== -1) && role === 'rival'));
+        if (role === 'neighbor' && !layers.neighbors && !isCulture) return;
+        if (!f._anchor) return;
+        let size, priority, weight, color, halo, spacing = 0;
+        if (role === 'main') { size = 21 + Math.min(6, zoom * 1.6); priority = 100; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = size > 24 ? 2 : 1; }
+        else if (role === 'rival') { size = 13.5 + Math.min(3.5, zoom * 0.9); priority = 80; weight = 650; color = 'rgba(35,43,37,.88)'; halo = 'rgba(248,243,233,.72)'; spacing = 0.6; }
+        else if (role === 'protectorate') { size = 11.5; priority = 66; weight = 500; color = 'rgba(55,57,48,.7)'; halo = 'rgba(248,243,233,.65)'; }
+        else { size = 11 + Math.min(2, zoom * 0.4); priority = 52; weight = 500; color = 'rgba(48,62,55,.7)'; halo = 'rgba(248,243,233,.62)'; }
+        addCand(cands, { text: f.n, anchor: f._anchor, size: size, priority: priority, weight: weight, font: 'serif', color: color, halo: halo, spacing: spacing, isLabel: true });
+      });
+    }
+    // top-level labels
+    const tops = mappingLabels(period, phase);
+    if (tops.length) {
+      tops.forEach(function (t) {
+        const anchor = t.a || t.c || t.xy || (t._feature && t._feature._anchor);
+        if (!anchor) return;
+        const isSea = false;
+        addCand(cands, { text: t.n, anchor: anchor, size: isModernLike ? 13.8 : 14.6, priority: 92, weight: 600, font: 'serif', color: 'rgba(59,54,41,.66)', halo: 'rgba(249,245,235,.8)', spacing: 1.4, isLabel: true, kind: 'region' });
+      });
+    }
+    // prefectures
+    if (layers.prefectures && zoom >= 1.6 && state.countyData && state.countyData.prefs) {
+      const isModern = state.countyKey === 'modern';
+      state.countyData.prefs.forEach(function (f) {
+        const anchor = f.xy || f.c; if (!anchor) return;
+        addCand(cands, { text: f.n, anchor: anchor, size: isModern ? 10.4 : 10.8, priority: 57, weight: 500, font: 'ui', color: 'rgba(47,56,48,.7)', halo: 'rgba(249,245,235,.7)', spacing: 0, isLabel: true, kind: 'pref' });
+      });
+    }
+    // counties
+    if (layers.counties && state.countyData && zoom >= (state.countyKey === 'modern' ? 2.55 : 2.75)) {
+      state.countyData.counties.forEach(function (f) {
+        const anchor = f.c || f.xy; if (!anchor) return;
+        const isPoint = !(f._polysP && f._polysP.length);
+        const sb = screenBBox(f); const sw = sb[2] - sb[0], sh = sb[3] - sb[1];
+        if (!isPoint && (sw < 12 || sh < 10)) return;
+        addCand(cands, { text: f.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'county', importance: f._area || 0, screenW: isPoint ? Infinity : sw, screenH: isPoint ? Infinity : sh });
+      });
+    }
+    // early places
+    const places = (period && period.places) || [];
+    places.forEach(function (pl) {
+      addCand(cands, { text: pl.n, anchor: pl.xy, size: 11.4, priority: 72, weight: 600, font: 'serif', color: 'rgba(93,57,29,.92)', halo: 'rgba(250,245,234,.85)', spacing: 0.6, isLabel: true, kind: 'place', sub: pl.t });
+    });
+    // early county points
+    if (period.id === 'zhanguo' && state.year < -221) {
+      const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
+      pts.forEach(function (p) {
+        addCand(cands, { text: p.n, anchor: p.xy, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint' });
+      });
+    }
+    // rivers labels
+    if (layers.rivers && state.geo && state.geo.riverLabels && zoom >= 1.25) {
+      state.geo.riverLabels.forEach(function (rl) {
+        const ll = unproject(rl.p[0], rl.p[1]);
+        addCand(cands, { text: rl.n, anchor: ll, size: zoom > 4 ? 10 : 9.4, priority: 25, weight: 500, font: 'ui', color: 'rgba(58,102,111,.62)', halo: 'rgba(249,245,235,.55)', spacing: 0, isLabel: true, kind: 'river' });
+      });
+    }
+    // sea labels
+    (CFG.seaLabels || []).forEach(function (s) {
+      addCand(cands, { text: s.n, anchor: s.xy, size: zoom > 3 ? 12 : 11, priority: 18, weight: 500, font: 'serif', color: 'rgba(49,82,91,.5)', halo: 'rgba(226,226,214,.35)', spacing: 3, isLabel: true, kind: 'sea' });
+    });
+
+    // sort
+    cands.sort(function (a, b) {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      return (b.importance || 0) - (a.importance || 0);
+    });
+
+    // draw place markers first
+    if (places.length) {
+      ctx.save();
+      places.forEach(function (pl) {
+        const q = project(pl.xy[0], pl.xy[1]); const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+        if (x < -20 || x > w + 20 || y < -20 || y > h + 20) return;
+        ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = 'rgba(253,249,240,.95)'; ctx.strokeStyle = 'rgba(128,83,33,.9)'; ctx.lineWidth = 1.3;
+        ctx.fillRect(-3.4, -3.4, 6.8, 6.8); ctx.strokeRect(-3.4, -3.4, 6.8, 6.8); ctx.restore();
+      });
+      ctx.restore();
+    }
+    // early point markers
+    if (period.id === 'zhanguo' && state.year < -221) { /* markers already drawn in drawEarlyPoints */ }
+
+    // collision & draw labels
+    const placed = [];
+    function overlaps(x0, y0, x1, y1) {
+      for (let i = 0; i < placed.length; i++) {
+        const p = placed[i];
+        if (x0 < p[2] && x1 > p[0] && y0 < p[3] && y1 > p[1]) return true;
+      }
+      return false;
+    }
+    const fontStacks = {
+      serif: '"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif',
+      ui: '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif'
+    };
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    for (let i = 0; i < cands.length; i++) {
+      const c = cands[i];
+      const q = project(c.anchor[0], c.anchor[1]);
+      const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+      if (x < -60 || x > w + 60 || y < -30 || y > h + 30) continue;
+      // avoid labels far off-screen partially; allow partially on-screen
+      ctx.font = c.weight + ' ' + c.size + 'px ' + fontStacks[c.font || 'ui'];
+      if ('letterSpacing' in ctx) ctx.letterSpacing = (c.spacing || 0) + 'px';
+      const tw = ctx.measureText(c.text).width + (c.spacing || 0) * Math.max(0, c.text.length - 1);
+      const padX = c.priority >= 90 ? 8 : 5, padY = c.priority >= 90 ? 5 : 3;
+      const bx0 = x - tw / 2 - padX, bx1 = x + tw / 2 + padX, by0 = y - c.size * 0.72 - padY, by1 = y + c.size * 0.72 + padY;
+      if (bx1 < 0 || bx0 > w || by1 < 0 || by0 > h) continue;
+      // county labels: don't let long text occupy much larger than its polygon footprint
+      if (c.kind === 'county' && tw > (c.screenW || 0) * 1.6 && c.screenH < c.size * 1.4) continue;
+      if (overlaps(bx0, by0, bx1, by1)) continue;
+      placed.push([bx0, by0, bx1, by1]);
+      if (c.kind === 'region' || c.kind === 'pref' || c.kind === 'county' || c.kind === 'river' || c.kind === 'sea' || c.kind === 'earlypoint') {
+        ctx.strokeStyle = c.halo; ctx.lineWidth = c.priority >= 90 ? 3.2 : 2.6; ctx.strokeText(c.text, x, y);
+      } else if (c.kind === 'place') {
+        ctx.strokeStyle = c.halo; ctx.lineWidth = 3; ctx.strokeText(c.text, x, y + 1);
+      } else {
+        ctx.strokeStyle = c.halo; ctx.lineWidth = c.priority >= 90 ? 4.2 : 3; ctx.strokeText(c.text, x, y);
+      }
+      ctx.fillStyle = c.color; ctx.fillText(c.text, x, y);
+    }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    ctx.restore();
+  }
+
+  function updateScaleBar() {
+    if (!dom.mapScale) return;
+    try {
+      const center = unproject(state.view.cx, state.view.cy);
+      const lat = center[1];
+      const p1 = project(center[0], lat), p2 = project(center[0] + 1, lat);
+      const pxPerDegLon = Math.abs(p2[0] - p1[0]) * state.view.scale;
+      const kmPerDegLon = 111.32 * Math.max(0.15, Math.cos(lat * D2R));
+      const kmPerPx = kmPerDegLon / Math.max(1e-9, pxPerDegLon);
+      const nice = [50, 100, 200, 250, 500, 1000, 1500, 2000];
+      let km = nice[nice.length - 1];
+      for (let i = 0; i < nice.length; i++) { const wd = nice[i] / kmPerPx; if (wd >= 48 && wd <= 130) { km = nice[i]; break; } }
+      let wd = km / kmPerPx; if (wd > 150) wd = 150; if (wd < 36) wd = 36;
+      dom.scaleBar.style.width = wd.toFixed(0) + 'px';
+      dom.scaleText.textContent = km >= 1000 ? (km / 1000) + ' 千 km' : km + ' km';
+    } catch (e) {}
+  }
+
+  /* ---------------- hover & hit testing ---------------- */
+  function pointInRing(pt, ring) {
+    let inside = false; const x = pt[0], y = pt[1];
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  function pointInFeature(f, pt) {
+    if (!f || !f._polysLon) return false;
+    const bl = f._bl;
+    if (bl && (pt[0] < bl[0] || pt[0] > bl[2] || pt[1] < bl[1] || pt[1] > bl[3])) return false;
+    const polys = f._polysLon;
+    for (let i = 0; i < polys.length; i++) {
+      const poly = polys[i];
+      if (!poly.length) continue;
+      if (pointInRing(pt, poly[0])) {
+        let inHole = false;
+        for (let h = 1; h < poly.length; h++) { if (pointInRing(pt, poly[h])) { inHole = true; break; } }
+        if (!inHole) return true;
+      }
+    }
+    return false;
+  }
+  function hitTest(px, py) {
+    const wpt = worldAt(px, py), ll = unproject(wpt[0], wpt[1]);
+    const layers = state.layers;
+    // early county points (Warring States)
+    if (state.period && state.period.id === 'zhanguo' && state.year < -221) {
+      const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
+      let best = null, bestD = 12 * 12;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i], q = project(p.xy[0], p.xy[1]);
+        const x = (q[0] - state.view.cx) * state.view.scale + state.w / 2, y = state.h / 2 - (q[1] - state.view.cy) * state.view.scale;
+        const d = (x - px) * (x - px) + (y - py) * (y - py);
+        if (d < bestD) { bestD = d; best = p; }
+      }
+      if (best) return { kind: 'early', point: best, layer: 'early' };
+    }
+    if (layers.counties && state.countyData) {
+      const cs = state.countyData.counties;
+      // Point-seat hit testing: nearest point within a small screen radius.
+      let best = null, bestD = 10 * 10;
+      for (let i = 0; i < cs.length; i++) {
+        const f = cs[i]; if (!f.xy) continue;
+        const q = project(f.xy[0], f.xy[1]);
+        const x = (q[0] - state.view.cx) * state.view.scale + state.w / 2;
+        const y = state.h / 2 - (q[1] - state.view.cy) * state.view.scale;
+        const d = (x - px) * (x - px) + (y - py) * (y - py);
+        if (d < bestD) { bestD = d; best = f; }
+      }
+      if (best) return { kind: 'county', feature: best, layer: 'county' };
+      for (let i = 0; i < cs.length; i++) { if (pointInFeature(cs[i], ll)) return { kind: 'county', feature: cs[i], layer: 'county' }; }
+      // 1911 county cells: clicking anywhere inside the parcel selects the
+      // corresponding county seat when one can be identified; otherwise the
+      // parcel itself opens a parcel card.
+      if (state.countyKey !== 'modern' && state.countyData.bounds && getZoomFactor() >= COUNTY_CELL_MIN_ZOOM) {
+        const bs = state.countyData.bounds;
+        for (let i = 0; i < bs.length; i++) {
+          const b = bs[i];
+          if (!pointInFeature(b, ll)) continue;
+          const seat = seatForParcel(b, state.countyData);
+          if (seat) return { kind: 'county', feature: seat, parcel: b, layer: 'county' };
+          return { kind: 'parcel', feature: b, layer: 'parcel' };
+        }
+      }
+    }
+    if (layers.prefectures && state.countyData) {
+      const ps = prefHitList(state.countyData);
+      for (let i = 0; i < ps.length; i++) {
+        const p = ps[i];
+        if (pointInFeature(p, ll)) return { kind: 'pref', feature: p, layer: 'pref' };
+      }
+    }
+    if (state.phase && state.phase.rg) {
+      const rg = state.phase.rg;
+      for (let i = 0; i < rg.length; i++) { if (pointInFeature(rg[i], ll)) return { kind: 'region', feature: rg[i], layer: 'region' }; }
+    }
+    if (state.phase && state.phase.po) {
+      const po = state.phase.po;
+      for (let i = 0; i < po.length; i++) {
+        const f = po[i]; if (f.r === 'neighbor' && !layers.neighbors) continue;
+        if (pointInFeature(f, ll)) return { kind: 'polity', feature: f, layer: 'polity' };
+      }
+    }
+    return null;
+  }
+  function hoverLabelFor(hit) {
+    if (!hit) return '';
+    if (hit.kind === 'county') {
+      const f = hit.feature;
+      let html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级政区') + '</i>';
+      if (f.p) html += '<span>属 ' + escapeHtml(f.p) + '</span>';
+      if (f.loc) html += '<span class="loc">' + escapeHtml(f.loc) + '</span>';
+      return html;
+    }
+    if (hit.kind === 'pref') {
+      const f = hit.feature;
+      return '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '府州') + '</i><span>府州地块</span>';
+    }
+    if (hit.kind === 'parcel') {
+      const f = hit.feature;
+      return '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级') + '</i><span>县级地块</span>';
+    }
+    if (hit.kind === 'region') return '<b>' + escapeHtml(hit.feature.n) + '</b><i>' + escapeHtml(hit.feature.k || '高级政区') + '</i><span>高级政区</span>';
+    if (hit.kind === 'polity') return '<b>' + escapeHtml(hit.feature.n) + '</b><i>' + escapeHtml(ROLE_LABELS[hit.feature.r] || '政权') + '</i>';
+    if (hit.kind === 'early') return '<b>' + escapeHtml(hit.point.n) + '</b><i>' + escapeHtml(hit.point.k || '县邑') + '</i>' + (hit.point.loc ? '<span class="loc">' + escapeHtml(hit.point.loc) + '</span>' : '');
+    return '';
+  }
+  function scheduleHover() {
+    if (state.hoverRaf) return;
+    state.hoverRaf = requestAnimationFrame(function () { state.hoverRaf = 0; doHover(); });
+  }
+  function doHover() {
+    if (state.drag) return;
+    const hit = hitTest(state.pointer.x, state.pointer.y);
+    const changed = !sameHit(hit, state.hover);
+    state.hover = hit;
+    if (hit) showTooltip(hoverLabelFor(hit), state.pointer.x, state.pointer.y);
+    else hideTooltip();
+    if (changed) requestDraw();
+  }
+  function sameHit(a, b) {
+    if (a === b) return true; if (!a || !b) return false;
+    if (a.kind !== b.kind) return false;
+    if (a.kind === 'county' || a.kind === 'region' || a.kind === 'polity' || a.kind === 'pref' || a.kind === 'parcel') return a.feature === b.feature;
+    if (a.kind === 'early') return a.point === b.point;
+    return false;
+  }
+  function forgetHover() { if (state.hover) { state.hover = null; requestDraw(); } }
+  function showTooltip(html, x, y) {
+    if (!dom.hoverTip) return;
+    dom.hoverTip.innerHTML = html; dom.hoverTip.hidden = false;
+    const tw = dom.hoverTip.offsetWidth, th = dom.hoverTip.offsetHeight;
+    let nx = x + 16, ny = y + 18;
+    if (nx + tw > state.w - 8) nx = x - tw - 14;
+    if (ny + th > state.h - 8) ny = y - th - 14;
+    nx = Math.max(8, nx); ny = Math.max(8, ny);
+    dom.hoverTip.style.left = nx + 'px'; dom.hoverTip.style.top = ny + 'px';
+  }
+  function hideTooltip() { if (dom.hoverTip) dom.hoverTip.hidden = true; }
+  function updateHoverCursor() {
+    if (!dom.mapCanvas) return;
+    if (state.drag) { dom.mapCanvas.style.cursor = 'grabbing'; return; }
+    const clickable = state.hover && (state.hover.kind === 'county' || state.hover.kind === 'early' || state.hover.kind === 'pref' || state.hover.kind === 'parcel');
+    dom.mapCanvas.style.cursor = clickable ? 'pointer' : 'grab';
+  }
+  function handleMapClick(px, py, ev) {
+    const hit = hitTest(px, py);
+    if (hit && (hit.kind === 'county' || hit.kind === 'early' || hit.kind === 'pref' || hit.kind === 'parcel')) {
+      state.selected = hit;
+      renderPlaceCard(hit);
+      requestDraw();
+    } else {
+      if (state.selected) { state.selected = null; requestDraw(); }
+      closePlaceCard(true);
+      hideTooltip(); forgetHover();
+    }
+  }
+  function closePlaceCard(keepSelection) {
+    if (!dom.placeCard) return;
+    dom.placeCard.hidden = true;
+    if (!keepSelection) state.selected = null;
+    requestDraw();
+  }
+  function findRegionForPoint(phase, ll) {
+    if (!phase || !phase.rg) return null;
+    for (let i = phase.rg.length - 1; i >= 0; i--) { if (pointInFeature(phase.rg[i], ll)) return phase.rg[i]; }
+    return null;
+  }
+  function crumb(text, cls) { return '<span' + (cls ? ' class="' + cls + '"' : '') + '>' + escapeHtml(text) + '</span>'; }
+  function crumbsHTML(items) {
+    const out = [];
+    items.forEach(function (it) {
+      if (!it || !it.text) return;
+      if (out.length) out.push('<span class="sep">›</span>');
+      out.push(crumb(it.text, it.cls));
+    });
+    return out.join('');
+  }
+  function renderPlaceCard(hit) {
+    const period = state.period;
+    dom.placeCard.hidden = false;
+    if (hit.kind === 'early') {
+      const p = hit.point;
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">战国 · 可考县邑（约前300年）</span><h3 class="pc-title">' + escapeHtml(p.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+        '<div class="pc-crumbs">' + crumbsHTML([{ text: '战国', cls: 'crumb-top' }, { text: p.k || '县邑' }, { text: p.n, cls: 'crumb-now' }]) + '</div>' +
+        '<div class="pc-grid"><div class="pc-cell"><b>类型</b><span>' + escapeHtml(p.k || '县邑') + '</span></div><div class="pc-cell"><b>治所今地</b><span>' + escapeHtml(p.loc || '未详') + '</span></div></div>' +
+        '<p class="pc-note">据 CHGIS V6 县治点；战国县邑可考者有限，仅作点位示意，不绘辖区。</p>';
+    } else if (hit.kind === 'pref') {
+      const f = hit.feature;
+      const meta = state.countyMeta || {};
+      const top = findRegionForPoint(state.phase, f.xy || f._anchor);
+      const yearText = meta.baseline ? '1911 年（民国暂用）' : (formatYear(meta.lookupYear || state.countyKey) + ' 年');
+      const seats = countCountySeatsIn(f);
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">府州地块</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+        '<div class="pc-crumbs">' + crumbsHTML([{ text: top ? top.n : '府州', cls: 'crumb-top' }, f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
+        '<div class="pc-grid">' +
+          '<div class="pc-cell"><b>类型</b><span>' + escapeHtml(f.k || '府州') + '</span></div>' +
+          '<div class="pc-cell"><b>境内县治点</b><span>' + seats + ' 处（按点位套合）</span></div>' +
+          '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>' +
+        '</div>' +
+        '<p class="pc-note">该府州地块使用 CHGIS V6 的真实历史多边形，不是由县治点生成的算法区块；无多边形数据的府州留白。</p>';
+    } else if (hit.kind === 'parcel') {
+      const f = hit.feature;
+      const meta = state.countyMeta || {};
+      const yearText = meta.baseline ? '1911 年（民国暂用）' : (formatYear(meta.lookupYear || state.countyKey) + ' 年');
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">县级地块</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+        '<div class="pc-crumbs">' + crumbsHTML([f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
+        '<div class="pc-grid">' +
+          '<div class="pc-cell"><b>类型</b><span>' + escapeHtml(f.k || '县级') + '</span></div>' +
+          (f.p ? '<div class="pc-cell"><b>上级</b><span>' + escapeHtml(f.p) + '</span></div>' : '') +
+          '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>' +
+        '</div>' +
+        '<p class="pc-note">1911 年官方县级地块，经拓扑清理后填色显示；本块暂时无法与同年县治点一一配对，故不列治所今地。</p>';
+    } else {
+      const f = hit.feature, modern = state.countyKey === 'modern';
+      const kindText = modern ? '现行县级政区' : (period.id === 'roc' ? '民国初年县治（1911年基准）' : '县级治所');
+      let crumbs = [], cells = '';
+      if (modern) {
+        if (f.sar || f.top === f.n) crumbs = [{ text: f.top, cls: 'crumb-top' }, { text: f.n, cls: 'crumb-now' }];
+        else crumbs = [{ text: f.top, cls: 'crumb-top' }, f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }];
+        cells = '<div class="pc-cell"><b>所属设区市</b><span>' + escapeHtml(f.p || '—') + '</span></div>' +
+          '<div class="pc-cell"><b>省级政区</b><span>' + escapeHtml(f.top || '—') + '</span></div>' +
+          '<div class="pc-cell"><b>区划代码</b><span>' + escapeHtml(f.code || '—') + '</span></div>' +
+          '<div class="pc-cell"><b>图层基准</b><span>现行区划（含台湾地区）</span></div>';
+      } else {
+        const top = findRegionForPoint(state.phase, f.xy || f.c);
+        const meta = state.countyMeta || {};
+        const yearText = meta.baseline ? '1911 年（民国暂用）' : (formatYear(meta.lookupYear || state.countyKey) + ' 年');
+        crumbs = [{ text: top ? top.n : period.name, cls: 'crumb-top' }, f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }];
+        cells = '<div class="pc-cell"><b>高级政区</b><span>' + escapeHtml(top ? (top.n + (top.k ? '（' + top.k + '）' : '')) : '—') + '</span></div>' +
+          (f.p ? '<div class="pc-cell"><b>上级</b><span>' + escapeHtml(f.p) + '</span></div>' : '') +
+          '<div class="pc-cell"><b>治所今地</b><span>' + escapeHtml(f.loc || '未详') + '</span></div>' +
+          '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>';
+      }
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">' + escapeHtml(kindText) + '</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+        '<div class="pc-crumbs">' + crumbsHTML(crumbs) + '</div>' +
+        '<div class="pc-grid">' + cells + '</div>' +
+        '<p class="pc-note">' + (modern ? '现行区划数据来自 DataV.GeoAtlas，并补充台湾地区县市与香港、澳门。' :
+          (state.countyMeta && state.countyMeta.baseline ? '本年份暂无逐年纪录，暂用 1911 年基准，不代表该年实际区划。' : '县治为 CHGIS V6 点记录，按当前年份过滤。') +
+          '本图不绘制算法生成的县界。' +
+          (state.countyKey === '1911' ? '宣统三年（1911）县级地块取自 CHGIS 官方切片，经拓扑清理后，在较近缩放级别填色显示；缩小时显示府州底块，点击地块或县治点均可定位。' : '')) + '</p>';
+    }
+    const closeBtn = dom.placeCard.querySelector('.pc-close');
+    if (closeBtn) closeBtn.addEventListener('click', function (e) { e.stopPropagation(); closePlaceCard(); });
+  }
+
+  /* ---------------- main year orchestration ---------------- */
+  async function setYear(rawYear, opts) {
+    opts = opts || {};
+    let year = clamp(Math.round(rawYear), YMIN, YMAX);
+    if (year === 0) year = opts.dir === -1 ? -1 : 1;
+    const period = periodForYear(year);
+    const seq = ++state.reqSeq;
+    const periodChanged = period.id !== state.periodId;
+    const mode = countyModeForYear(year);
+    state.year = year; state.periodId = period.id; state.period = period;
+    if (periodChanged) activatePeriodUI(period);
+
+    let polPromise = null;
+    if (!DATA.polities[period.id]) {
+      setMapStatus('正在展开舆图…');
+      polPromise = loadScriptOnce('data/polities/' + period.map + '.js', function () { return !!DATA.polities[period.id]; });
+    }
+    let countyPromise = null;
+    if (mode && mode.type === 'modern' && !DATA.counties.modern) {
+      setMapStatus(polPromise ? '正在展开舆图…' : '正在展开州县…');
+      countyPromise = loadScriptOnce('data/counties/modern.js', function () { return !!DATA.counties.modern; });
+    } else if (mode && mode.type === 'annual') {
+      const loads = [];
+      if (!DATA.annual) loads.push(loadScriptOnce('data/counties/annual.js', function () { return !!DATA.annual; }));
+      if (mode.lookup === 1911 && !DATA.parcels1911) {
+        loads.push(loadScriptOnce('data/counties/parcels-1911.js', function () { return !!DATA.parcels1911; }));
+      }
+      if (loads.length) {
+        setMapStatus(polPromise ? '正在展开舆图…' : '正在展开历年州县…');
+        countyPromise = Promise.all(loads);
+      }
+    }
+    try {
+      if (polPromise) await polPromise;
+      if (seq !== state.reqSeq) return;
+      if (countyPromise) await countyPromise;
+      if (seq !== state.reqSeq) return;
+    } catch (err) {
+      console.error(err);
+      if (seq === state.reqSeq) { setMapStatus(null); showToast('舆图载入失败，请刷新重试'); }
+      return;
+    }
+    const pdata = DATA.polities[period.id];
+    state.periodData = pdata;
+    const phase = preparePhase(pickPhase(pdata, year));
+    state.phase = phase;
+    // county layer: modern real polygons, or annual historical seats/boundaries
+    if (mode && mode.type === 'modern') {
+      const cd = prepareCountySet(DATA.counties.modern);
+      state.countyKey = 'modern'; state.countyData = cd;
+      state.countyMeta = (DATA.countyMeta && DATA.countyMeta.modern) || { counties: cd.counties.length, prefs: (cd.prefs || []).length };
+    } else if (mode && mode.type === 'annual') {
+      const cd = prepareCountySet(buildAnnualView(year));
+      state.countyKey = mode.key; state.countyData = cd; state.countyMeta = cd.meta;
+    } else {
+      state.countyKey = null; state.countyData = null; state.countyMeta = null;
+    }
+    if (state.selected && (state.selected.kind === 'county' || state.selected.kind === 'early' || state.selected.kind === 'pref' || state.selected.kind === 'parcel')) {
+      let still = false;
+      if (state.selected.kind === 'county') {
+        still = !!(state.countyData && state.countyData.counties && state.countyData.counties.indexOf(state.selected.feature) !== -1);
+      } else if (state.selected.kind === 'early') {
+        still = year < -221 && period.id === 'zhanguo';
+      } else if (state.selected.kind === 'pref') {
+        const ps = prefHitList(state.countyData);
+        still = ps.indexOf(state.selected.feature) !== -1;
+      } else if (state.selected.kind === 'parcel') {
+        still = !!(state.countyData && state.countyData.bounds && state.countyData.bounds.indexOf(state.selected.feature) !== -1);
+      }
+      if (!still) { state.selected = null; closePlaceCard(); }
+    }
+    updateRegimes();
+    updateCulture(period, phase);
+    updateMapHeader();
+    updateLegendMeta();
+    updateYearUI(period);
+    if (state.placeCard && !state.placeCard.hidden && state.selected) renderPlaceCard(state.selected);
+    setMapStatus(null);
+    requestDraw();
+    if ((opts.fit || opts.initial) && phase) fitToPeriodContent(period, phase, { animate: !opts.initial, initial: !!opts.initial });
+    if (!state.loaded) {
+      state.loaded = true;
+      const app = $('#app'); if (app) app.classList.remove('is-loading');
+      const ls = $('#loadingScreen'); if (ls) ls.classList.add('is-hidden');
+      setTimeout(function () { if (ls) ls.style.display = 'none'; }, 650);
+    }
+  }
+
+  function boot() {
+    dom = {
+      brandBtn: $('#brandBtn'), searchBox: $('#searchBox'), searchInput: $('#searchInput'), searchResults: $('#searchResults'),
+      aboutBtn: $('#aboutBtn'), aboutModal: $('#aboutModal'), aboutClose: $('#aboutClose'),
+      dynastyList: $('#dynastyList'), mapStage: $('#mapStage'), mapCanvas: $('#mapCanvas'), mapTitle: $('#mapTitle'),
+      mapEyebrow: $('#mapEyebrow'), mapHeading: $('#mapHeading'), phaseCaption: $('#phaseCaption'),
+      fitBtn: $('#fitBtn'), layersBtn: $('#layersBtn'), zoomInBtn: $('#zoomInBtn'), zoomOutBtn: $('#zoomOutBtn'),
+      layerPanel: $('#layerPanel'), mapStatus: $('#mapStatus'), mapStatusText: $('#mapStatusText'),
+      legendMeta: $('#legendMeta'), legendBounds: $('#legendBounds'), countyLayerTitle: $('#countyLayerTitle'), countyLayerSub: $('#countyLayerSub'), prefLayerTitle: $('#prefLayerTitle'), prefLayerSub: $('#prefLayerSub'), legendCountyLabel: $('#legendCountyLabel'), legendPrefLabel: $('#legendPrefLabel'), mapScale: $('#mapScale'), mapToast: $('#mapToast'), placeCard: $('#placeCard'), hoverTip: $('#hoverTip'), mapHint: $('#mapHint'),
+      regimeCount: $('#regimeCount'), regimeList: $('#regimeList'), cultureChips: $('#cultureChips'), cultureDesc: $('#cultureDesc'), cultureCount: $('#cultureCount'),
+      tbPeriod: $('#tbPeriod'), tbYear: $('#tbYear'), tbPrefix: $('#tbPrefix'), tbEraShort: $('#tbEraShort'), tbFoot: $('#tbFoot'),
+      playBtn: $('#playBtn'), yearBack: $('#yearBack'), yearFwd: $('#yearFwd'), yearInput: $('#yearInput'), yearGo: $('#yearGo'),
+      prevPeriod: $('#prevPeriod'), nextPeriod: $('#nextPeriod'), todayBtn: $('#todayBtn'), yearSlider: $('#yearSlider'),
+      eraBand: $('#eraBand'), trackTicks: $('#trackTicks'), speedSeg: $('#speedSeg'), mapScaleBar: null
+    };
+    dom.scaleBar = dom.mapScale ? dom.mapScale.querySelector('.scale-bar') : null;
+    dom.scaleText = dom.mapScale ? dom.mapScale.querySelector('.scale-text') : null;
+    if (dom.mapHint && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      dom.mapHint.textContent = '点按地块或县治点查看 · 右上按钮缩放';
+    }
+    dom.ctx = dom.mapCanvas.getContext('2d');
+    state.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.2);
+    prepareGeo();
+    buildDynastyRail();
+    buildEraBand();
+    bindStaticUI();
+    bindSearch();
+    initMapEngine();
+    buildSearchIndex();
+    dom.yearSlider.min = '0'; dom.yearSlider.max = String(AXIS_MAX);
+    window.__atlas = { state: state, setYear: setYear, draw: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); } };
+    setYear(CFG.year.initial, { initial: true, source: 'init', fit: true }).catch(function (err) {
+      console.error(err);
+      const sub = $('.loading-sub'); if (sub) sub.textContent = '舆图载入失败，请刷新页面重试';
+      setMapStatus(null);
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+})();
+
+

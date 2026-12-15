@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2ebdc">
+  <meta name="description" content="禹迹 · 华夏历代舆图：从西周到当代的交互式中国历史地图，可拖动时间轴、查看历代帝王年号、CHGIS 县级/府州地块与逐年县治点。">
+  <title>禹迹 · 华夏历代舆图</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23b03a2a'/%3E%3Ctext x='32' y='45' font-family='serif' font-size='40' font-weight='700' text-anchor='middle' fill='%23f8eddb'%3E禹%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="assets/css/app.css">
+</head>
+<body>
+  <div id="app" class="is-loading">
+    <header class="topbar">
+      <button class="brand" id="brandBtn" type="button" aria-label="回到初始视图">
+        <span class="brand-seal" aria-hidden="true">禹</span>
+        <span class="brand-text">
+          <strong>禹迹</strong>
+          <em>华夏历代舆图</em>
+        </span>
+      </button>
+      <div class="topbar-center">
+        <div class="search" id="searchBox">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+          <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜年号、朝代、帝王，如「贞观」「康熙」" aria-label="搜索年号、朝代或帝王" aria-controls="searchResults" aria-expanded="false">
+          <kbd>/</kbd>
+          <div class="search-results" id="searchResults" role="listbox" hidden></div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="top-range" aria-hidden="true">前 1046 — 2026</span>
+        <button class="text-btn" id="aboutBtn" type="button">凡例 · 来源</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="dynasty-rail" aria-label="历代纪元">
+        <div class="rail-header">
+          <span class="eyebrow">历代纪元</span>
+          <h2>朝代与时期</h2>
+          <p>拖动下方时间轴，或点选朝代<br>进入对应的历史时空</p>
+        </div>
+        <div class="rail-scroll" id="dynastyList"></div>
+        <div class="rail-foot">
+          <span class="rail-foot-dot"></span>
+          <span>自西周至当代 · 22 个时期</span>
+        </div>
+      </aside>
+
+      <section class="map-stage" id="mapStage" aria-label="历史地图">
+        <canvas id="mapCanvas" aria-label="中国历史政区地图，可拖拽平移、滚轮缩放" tabindex="0"></canvas>
+
+        <div class="map-title" id="mapTitle">
+          <span class="eyebrow" id="mapEyebrow">唐 · 天宝元年</span>
+          <h1 id="mapHeading">大唐</h1>
+          <p id="phaseCaption">展开州县，以观天下形势</p>
+        </div>
+
+        <div class="map-controls" role="group" aria-label="地图控制">
+          <button type="button" class="map-btn" id="fitBtn" title="适配当前时期（F）" aria-label="适配当前时期">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          </button>
+          <button type="button" class="map-btn" id="layersBtn" title="图层" aria-label="显示或隐藏图层" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg>
+          </button>
+          <span class="map-controls-divider"></span>
+          <button type="button" class="map-btn" id="zoomInBtn" title="放大（+）" aria-label="放大">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button type="button" class="map-btn" id="zoomOutBtn" title="缩小（−）" aria-label="缩小">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+        </div>
+
+        <div class="layer-panel" id="layerPanel" hidden>
+          <div class="layer-panel-head"><strong>图层</strong><span>LI TU</span></div>
+          <label class="layer-row"><input type="checkbox" data-layer="culture" checked><span class="layer-switch"></span><span class="layer-text"><b>华夏文化圈</b><small>汉字、儒学、律令影响所及</small></span></label>
+          <label class="layer-row"><input type="checkbox" data-layer="counties" checked><span class="layer-switch"></span><span class="layer-text"><b id="countyLayerTitle">县级政区</b><small id="countyLayerSub">CHGIS 可考县治，逐年过滤</small></span></label>
+          <label class="layer-row"><input type="checkbox" data-layer="prefectures" checked><span class="layer-switch"></span><span class="layer-text"><b id="prefLayerTitle">府州地块与界线</b><small id="prefLayerSub">CHGIS 历史多边形；无则留白</small></span></label>
+          <label class="layer-row"><input type="checkbox" data-layer="neighbors" checked><span class="layer-switch"></span><span class="layer-text"><b>周边政权</b><small>并立王朝与邻近诸国</small></span></label>
+          <label class="layer-row"><input type="checkbox" data-layer="rivers" checked><span class="layer-switch"></span><span class="layer-text"><b>河流水系</b><small>现代水系，仅作方位参照</small></span></label>
+          <p class="layer-note">地块只取 CHGIS 真实多边形；1911 为县级地块，其余年份为府州地块；县治为点，缺处留白。</p>
+        </div>
+
+        <div class="map-status" id="mapStatus" hidden><span class="spinner"></span><span id="mapStatusText">舆图展开中</span></div>
+
+        <div class="legend" id="legend">
+          <div class="legend-title"><span>图 例</span><i></i></div>
+          <div class="legend-grid">
+            <span class="legend-item"><i class="swatch swatch-regime"></i>王朝 / 政权</span>
+            <span class="legend-item"><i class="swatch swatch-culture"></i>华夏文化圈</span>
+            <span class="legend-item"><i class="swatch swatch-county"></i><span id="legendCountyLabel">县级政区</span></span>
+            <span class="legend-item"><i class="swatch swatch-pref"></i><span id="legendPrefLabel">府州地块</span></span>
+            <span class="legend-item" id="legendBounds" hidden><i class="swatch swatch-bounds"></i>1911 县级地块（放大）</span>
+          </div>
+          <div class="legend-meta" id="legendMeta">县级政区 · CHGIS V6</div>
+        </div>
+
+        <div class="map-scale" id="mapScale" aria-hidden="true"><span class="scale-bar"></span><span class="scale-text">500 km</span></div>
+        <div class="map-compass" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/><path class="north" d="M32 8 38 32 32 27 26 32Z"/><path d="M32 56 26 32 32 37 38 32Z"/><text x="32" y="6" text-anchor="middle">北</text></svg>
+        </div>
+        <div class="map-attrib">自然地理 · Natural Earth　历史轮廓 · 江山时序 / Historical Basemaps（概略）　地块·县治 · CHGIS V6</div>
+
+        <div class="map-hint" id="mapHint">政区地块按年变化 · 放大显示府州与县名</div>
+        <div class="place-card" id="placeCard" hidden></div>
+        <div class="hover-tip" id="hoverTip" hidden></div>
+        <div class="map-toast" id="mapToast" hidden></div>
+      </section>
+
+      <aside class="info-rail" aria-label="当时天下">
+        <div class="info-scroll">
+          <section class="info-section regimes-section">
+            <header class="section-head">
+              <div>
+                <span class="eyebrow">当时天下</span>
+                <h2>帝王与年号</h2>
+              </div>
+              <span class="count-pill" id="regimeCount">0 个政权</span>
+            </header>
+            <div class="regime-list" id="regimeList"></div>
+            <p class="section-note">并立政权择要显示；年号纪年据通行年表，短祚改元从略处标“年号从略”。</p>
+          </section>
+          <section class="info-section culture-section" id="cultureSection">
+            <header class="section-head">
+              <div>
+                <span class="eyebrow">文化圈</span>
+                <h2>华夏文化圈</h2>
+              </div>
+              <span class="count-pill count-pill-soft" id="cultureCount">—</span>
+            </header>
+            <div class="culture-chips" id="cultureChips"></div>
+            <p class="culture-desc" id="cultureDesc"></p>
+          </section>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="timebar" aria-label="时间轴">
+      <div class="tb-year">
+        <div class="tb-year-top"><span id="tbPeriod">唐 · 618—907</span><span class="tb-dot"></span><span id="tbEraShort">天宝元年</span></div>
+        <div class="tb-year-main"><span class="tb-prefix" id="tbPrefix">公元</span><span class="tb-num" id="tbYear">742</span><span class="tb-suffix">年</span></div>
+        <div class="tb-year-foot" id="tbFoot">玄宗在位 · 天宝元年</div>
+      </div>
+      <div class="tb-main">
+        <div class="tb-top">
+          <button class="play-btn" id="playBtn" type="button" title="自动演进（空格）"><span class="play-icon" aria-hidden="true">▶</span><span class="play-label">自动演进</span></button>
+          <div class="year-editor" role="group" aria-label="输入年份">
+            <button type="button" class="step-btn" id="yearBack" title="前一年（←）" aria-label="前一年">−</button>
+            <input id="yearInput" type="text" inputmode="text" autocomplete="off" spellcheck="false" aria-label="输入年份，如 -221 或 742" title="输入年份，支持“-221”或“前221”">
+            <button type="button" class="step-btn" id="yearFwd" title="后一年（→）" aria-label="后一年">+</button>
+            <button type="button" class="go-btn" id="yearGo">跳转</button>
+          </div>
+          <div class="tb-period-nav">
+            <button type="button" class="soft-btn" id="prevPeriod" title="上一时期（PageUp）">‹ 上一朝</button>
+            <button type="button" class="soft-btn" id="nextPeriod" title="下一时期（PageDown）">下一朝 ›</button>
+          </div>
+          <div class="speed-seg" id="speedSeg" role="group" aria-label="播放速度">
+            <button type="button" data-speed="0.5">½×</button>
+            <button type="button" data-speed="1" class="is-on">1×</button>
+            <button type="button" data-speed="2">2×</button>
+            <button type="button" data-speed="4">4×</button>
+          </div>
+          <button type="button" class="soft-btn today-btn" id="todayBtn" title="跳至今日（2026）">今</button>
+        </div>
+        <div class="tb-track" id="trackWrap">
+          <div class="era-band" id="eraBand" aria-hidden="true"></div>
+          <input id="yearSlider" class="year-range" type="range" min="0" max="3071" value="1788" step="1" aria-label="时间轴">
+          <div class="track-ticks" id="trackTicks" aria-hidden="true"></div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div class="modal-backdrop" id="aboutModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+      <button class="modal-close" id="aboutClose" type="button" aria-label="关闭凡例">×</button>
+      <div class="modal-head">
+        <span class="eyebrow">凡例 · 数据来源 · 使用说明</span>
+        <h2 id="aboutTitle">怎样读这张舆图</h2>
+      </div>
+      <div class="modal-body">
+        <section>
+          <h3>一、时间与王朝</h3>
+          <p>时间轴自公元前1046年（西周武王克商）至2026年。朝代起讫采用通行分期：战国前475—前221，秦前221—前207，楚汉前206—前203，西汉前202—8，新9—24，东汉25—219，三国220—264，西晋265—316，东晋十六国317—419，南北朝420—580，隋581—617，唐618—906，五代十国907—959，辽·北宋960—1126，南宋·金1127—1270，元1271—1367，明1368—1643，清1644—1911，中华民国1912—1948，中华人民共和国1949—今。西历无公元0年，时间轴已自动跳过。</p>
+          <p>年号、庙号与在位年据《史记》《汉书》以下正史本纪及通行《中国历史纪年表》整理；并立政权、短祚皇帝与改元频繁处择要显示，未收者并非不存在。先秦无年号，秦至汉初亦无正式年号，图中标“无年号”；部分并立政权年号从略，标“年号从略”。</p>
+        </section>
+        <section>
+          <h3>二、地图与政区</h3>
+          <p><strong>历史政权轮廓</strong>（主图填色）与<strong>高级政区</strong>（道、路、省等）取自“江山时序 Jiangshan Atlas”，其政权轮廓部分源自 Historical Basemaps（GPL-3.0），并经该项目手工修订；均为示意性复原，不是实测边界。西周、春秋与战国前夜因无逐国详细边界数据，以“东周诸侯”文化圈及主要都邑示意。</p>
+          <p><strong>县级政区与府州地块</strong>：历史县治、府州多边形与 1911 年县级地块取自 CHGIS V6（哈佛大学费正清中国研究中心、复旦大学历史地理研究中心，2016）。县治点与府州多边形都带有起讫年，浏览器按当前年份逐年筛选；1820、1911 年另用 CHGIS 官方切片。本版已移除由县治点生成的泰森多边形（Voronoi）以及按最近县治合并出的“府州界线”：那是算法示意，不是历史边界。CHGIS 在 1350 年以后的府州多边形较完整，先秦至宋元仍存在缺环，图中一律有则绘、无则留白。1911 年存有官方县级多边形，经拓扑清理后在较近缩放级别作为**填色的县级地块**显示（缩小时先显示府州底块；页面可点击地块或县治点）；府州地块同样只使用有来源的多边形，不把空白处用算法补成地块。其余年份没有可靠的逐县地块，只显示县治点。民国 1912—1948 年暂无 CHGIS 逐年纪录，图层明确标注为 1911 年基准，不代表各年实际区划。</p>
+          <p><strong>现代县级政区</strong>（1949年后）使用 DataV.GeoAtlas 现行区划数据（经 tsycstang/china_geojson），并补充台湾地区2010年县市界（LuLuSaBee/TW-County-GeoJson）及香港、澳门。民国时期暂以1911年县治与县级地块为基准，不代表1912—1948年间实际变化。</p>
+          <p>自然地理底图（陆地、河流、湖泊）来自 Natural Earth（公有领域）；河流为现代水系，仅作方位参照。</p>
+        </section>
+        <section>
+          <h3>三、文化圈</h3>
+          <p>“华夏文化圈”以汉字、儒学、律令制度与佛教文化的历史传播为线索，在不同时期以金色斜线覆盖中国王朝及日本、朝鲜半岛、越南、琉球、渤海、南诏等受中华文化深刻影响的国家与地区。这一范围并非固定不变，更不是政治同盟或领土主张；近代以后仅作历史文化联系示意。</p>
+        </section>
+        <section>
+          <h3>四、操作方式</h3>
+          <p>拖动或点按时间轴；也可在输入框键入年份（如 <code>-221</code>、<code>742</code>）后回车。空格键自动演进；<code>←</code> / <code>→</code> 前后一年；<code>PageUp</code> / <code>PageDown</code> 上下时期；<code>/</code> 搜索年号或帝王；“F”适配当前时期。点击地图上的县治点可查看所属与治所今地；拖拽平移、滚轮或双击缩放；右上角可开关图层。</p>
+        </section>
+        <section class="source-section">
+          <h3>五、来源与授权（请务必阅读）</h3>
+          <ul class="source-list">
+            <li><b>CHGIS V6</b>，Fairbank Center for Chinese Studies, Harvard University &amp; Center for Historical Geographical Studies, Fudan University, 2016，<a href="https://dataverse.harvard.edu/dataverse/chgis_v6" target="_blank" rel="noreferrer">dataverse.harvard.edu/dataverse/chgis_v6</a>。使用历史县治点、府治点、府州多边形及 1911 年县级地块；授权：仅限学术研究，禁止商业使用、转售或再分发。</li>
+            <li><b>CHGIS V6 时间序列 GeoJSON 整理</b>：<a href="https://github.com/xinpzhan/chgis_visualization" target="_blank" rel="noreferrer">xinpzhan/chgis_visualization</a>（仓库未附独立许可证）。本项目仅参考其字段与几何整理结果，并用 CHGIS 官方 1911/1820 切片复核；上游权利仍属 CHGIS V6。</li>
+            <li><b>江山时序 Jiangshan Atlas</b>，<a href="https://github.com/DeanChensj/jiangshan-map" target="_blank" rel="noreferrer">github.com/DeanChensj/jiangshan-map</a>（GPL-3.0）；其中政权轮廓部分源自 <b>Historical Basemaps</b>（aourednik，GPL-3.0）。</li>
+            <li><b>DataV.GeoAtlas</b> 现行区划数据，经 <a href="https://github.com/tsycstang/china_geojson" target="_blank" rel="noreferrer">tsycstang/china_geojson</a> 整理；<b>台湾县市</b>数据来自 <a href="https://github.com/LuLuSaBee/TW-County-GeoJson" target="_blank" rel="noreferrer">LuLuSaBee/TW-County-GeoJson</a>（2010年，已合并为现行县市）。</li>
+            <li><b>Natural Earth</b>（public domain）陆地、河流、湖泊数据。</li>
+            <li>历史地理校核参考：谭其骧主编《中国历史地图集》；帝王纪年参考《中国历史纪年表》及正史本纪。逐条改错、跨图层核对与局限见 <a href="docs/DATA_REVIEW.md" target="_blank" rel="noreferrer">docs/DATA_REVIEW.md</a>。</li>
+          </ul>
+          <p class="source-warn"><b>重要：</b>本项目包含由 CHGIS V6 派生的历史县治点、府治点、府州多边形与1911年县级地块。这些内容<strong>仅限学习、研究与非商业展示</strong>，不得再分发、转售或用于商业产品。如拟公开发布本项目，请先移除 CHGIS 衍生数据，并向哈佛 Dataverse 获取相应授权。历史政权轮廓来自第三方项目，仍是概略复原；CHGIS 数据本身也有时代与地域缺环，本图不能宣称逐段边界已获史料完全证实，不构成任何现实边界主张或法律依据。</p>
+          <p class="source-license">本项目原创代码与整理数据按 GPL-3.0 发布；CHGIS 衍生部分不适用 GPL-3.0，按上述学术使用条款保留。版本 v1.3 · 2026-12。</p>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="loading-screen" id="loadingScreen">
+    <div class="loading-inner">
+      <div class="loading-seal">禹</div>
+      <div class="loading-title">禹迹 · 华夏历代舆图</div>
+      <div class="loading-sub">展 卷 中</div>
+    </div>
+  </div>
+
+  <noscript><div class="noscript">此页面需要启用 JavaScript 才能查看交互式历史地图。</div></noscript>
+
+  <script src="data/config.js"></script>
+  <script src="data/geo.js"></script>
+  <script src="data/rulers-base.js"></script>
+  <script src="data/rulers-pre.js"></script>
+  <script src="data/rulers-imperial-a.js"></script>
+  <script src="data/rulers-imperial-b.js"></script>
+  <script src="data/rulers-concurrent.js"></script>
+  <script src="data/rulers-late.js"></script>
+  <script src="data/counties/early.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>

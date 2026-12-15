@@ -1,0 +1,53 @@
+/*
+ * Browser smoke test for the annual historical layer.
+ *
+ * Run through tools/cdp_run.js, e.g.:
+ *   node tools/cdp_run.js . tools/annual_smoke.js .build/smoke.png 8000 1440,900
+ *
+ * The expression returns a result object; cdp_run prints it.  Throwing on a
+ * failed check makes the probe visibly fail.
+ */
+(async function () {
+  const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  await sleep(1200);
+  const A = window.__atlas;
+  if (!A) throw new Error('window.__atlas is not available');
+  if (!window.AtlasData || !window.AtlasData.annual) throw new Error('annual.js was not loaded');
+
+  async function go(y) { await A.setYear(y); await sleep(80); return A.state; }
+  const checks = [];
+  function check(ok, label) { checks.push((ok ? 'PASS ' : 'FAIL ') + label); if (!ok) throw new Error('FAIL: ' + label); }
+
+  const y742 = await go(742);
+  const n742 = y742.countyData.counties.length;
+  check(n742 === 1493, '742 has 1493 county seats');
+  check(y742.countyData.counties.every(function (c) { return !c.g; }), '742 county records are point-only');
+  check(y742.countyMeta.prefBounds === 121, '742 has 121 CHGIS prefecture polygons');
+
+  const y743 = await go(743);
+  check(y743.countyData.counties.length === 1491, '743 has 1491 county seats (year-by-year filtering)');
+  check(y743.countyData.counties.length !== n742, '742 and 743 differ');
+
+  const y1820 = await go(1820);
+  check(y1820.countyData.counties.length === 1858, '1820 official slice: 1858 de-duplicated seats');
+  check(y1820.countyMeta.prefBounds === 332, '1820 has 332 CHGIS prefecture polygons');
+
+  const y1850 = await go(1850);
+  check(y1850.countyData.counties.length === 1463, '1850 time series: 1463 seats');
+
+  const y1911 = await go(1911);
+  check(y1911.countyData.counties.length === 2153, '1911 official slice: 2153 seats');
+  check(y1911.countyData.bounds.length === 1971, '1911 has 1971 cleaned county parcels');
+  check(y1911.countyData.prefCells && y1911.countyData.prefCells.length === 392, '1911 has 392 cleaned prefecture cells');
+  check(y1911.countyData.counties.every(function (c) { return !c.g; }), '1911 county records are point-only');
+
+  const y1912 = await go(1912);
+  check(y1912.countyMeta.baseline === true, '1912 is marked as a 1911 baseline year');
+  check(y1912.countyData.counties.some(function (c) { return c.n === '盐城县' && c.p === '淮安府'; }), '1911 baseline county keeps official parent field');
+
+  const y2026 = await go(2026);
+  check(y2026.countyKey === 'modern' && y2026.countyData.counties.length === 2907, '2026 uses modern subdivisions');
+  check(y2026.countyData.counties.some(function (c) { return !!c.g; }), 'modern counties retain real polygons');
+
+  return { ok: true, checks: checks };
+})()
