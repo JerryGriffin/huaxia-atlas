@@ -86,7 +86,7 @@
           <label class="layer-row"><input type="checkbox" data-layer="prefectures" checked><span class="layer-switch"></span><span class="layer-text"><b id="prefLayerTitle">府州地块与界线</b><small id="prefLayerSub">CHGIS 历史多边形；无则留白</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="neighbors" checked><span class="layer-switch"></span><span class="layer-text"><b>周边政权</b><small id="neighborLayerSub">只显示本期交流较多的邻近文明</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="rivers" checked><span class="layer-switch"></span><span class="layer-text"><b>河流水系</b><small>现代水系，仅作方位参照</small></span></label>
-          <p class="layer-note">地块只取 CHGIS 真实多边形；1911 为县级地块，其余年份为府州地块；县治为点，缺处留白。文化圈按时期并合全部境内领土后裁到陆地，不纳入周边其他政权。周边政权按本期交流范围筛选，南亚、北亚林中诸部、西亚、欧洲与海岛诸部不绘。</p>
+          <p class="layer-note">并立政权时首屏只显示各政权；只有一个王朝时首屏直接显示其省/道/路/郡等高级政区。点击政权或高级政区、府州逐层展开，县级与府州地块仅在展开后出现。地块只取 CHGIS 真实多边形；1911 为县级地块，其余年份为府州地块；县治为点，缺处留白。文化圈按时期并合全部境内领土后裁到陆地，不纳入周边其他政权。周边政权按本期交流范围筛选，南亚、北亚林中诸部、西亚、欧洲与海岛诸部不绘。</p>
         </div>
 
         <div class="map-status" id="mapStatus" hidden><span class="spinner"></span><span id="mapStatusText">舆图展开中</span></div>
@@ -100,7 +100,7 @@
             <span class="legend-item"><i class="swatch swatch-county"></i><span id="legendCountyLabel">县级政区</span></span>
             <span class="legend-item"><i class="swatch swatch-pref"></i><span id="legendPrefLabel">府州地块</span></span>
             <span class="legend-item"><i class="swatch swatch-divide"></i>欧亚分界</span>
-            <span class="legend-item" id="legendBounds" hidden><i class="swatch swatch-bounds"></i>1911 县级地块（放大）</span>
+            <span class="legend-item" id="legendBounds" hidden><i class="swatch swatch-bounds"></i>1911 县级地块（逐层展开）</span>
           </div>
           <div class="legend-meta" id="legendMeta">县级政区 · CHGIS V6</div>
         </div>
@@ -111,7 +111,7 @@
         </div>
         <div class="map-attrib">自然地理 · Natural Earth（欧亚大陆）　历史轮廓 · 江山时序 / Historical Basemaps（概略）　地块·县治 · CHGIS V6</div>
 
-        <div class="map-hint" id="mapHint">政区地块按年变化 · 放大显示府州与县名</div>
+        <div class="map-hint" id="mapHint">点击政权 / 省 / 府逐层展开</div>
         <div class="place-card" id="placeCard" hidden></div>
         <div class="hover-tip" id="hoverTip" hidden></div>
         <div class="map-toast" id="mapToast" hidden></div>
@@ -197,8 +197,9 @@
         <section>
           <h3>二、地图与政区</h3>
           <p><strong>历史政权轮廓</strong>（主图填色）与<strong>高级政区</strong>（道、路、省等）取自“江山时序 Jiangshan Atlas”，其政权轮廓部分源自 Historical Basemaps（GPL-3.0），并经该项目手工修订；均为示意性复原，不是实测边界。西周、春秋与战国初期的逐国疆域由本项目以前 403 年诸国轮廓为底本重构：西周分前期、晚期，春秋分初期、中期、晚期，战国初期单列，按“王畿 / 王室—封国—采邑”与“诸侯国—方国”逐国填色并随阶段更换都邑；这些轮廓是示意性复原，并非逐段确证的封疆。</p>
+          <p><strong>逐层展开（CK3 式）：</strong>每次打开或切换年份，默认层级按当期是否并立决定：有多个政权并立时（主王朝之外还有并立政权或诸侯国），首屏只显示各政权，每个政权一种平涂颜色；只有一个王朝时（都护/藩属不算并立政权），首屏直接显示它的高级政区（道、路、省、郡等），如 1420 年的明先显示山东、陕西等布政使司，1755 年的清先显示各省。点击政权后显示其直接下一级的高级政区；点击高级政区显示府州；点击府州显示县级地块与县治点，依此类推。已展开的层级由地图左上角的面包屑标示，可点“天下”回到政权层，或用返回按钮 / Backspace 退回上一层。下级单位的颜色由所属政权基色派生，同一层级的兄弟单位彼此区分，但仍保持同一色系；羁縻、土司等仍按控制力调淡。</p>
           <p><strong>配色规则：</strong>每个主要华夏政权固定一种基色，前后相继的同一政权（如汉与东汉、北宋与南宋、元与北元、明与南明）沿用同色，不因分期或地图阶段而改变。羁縻、都护以及奴儿干都司、哈密卫等政权级辖区沿用宗主政权的基色，再按控制力由强到弱逐级调淡，并以虚线边框示意；府州地块中的宣慰司、宣抚司、安抚司、招讨司、长官司、土司同样按此显示。府州、县级地块也沿用所属政权的色系，不再使用互不相关的随机色。明朝的永宁、播州、顺元、车里、麓川平缅、永顺、保靖等宣慰司，以及宣抚、安抚、招讨、长官司等土司地块，均按这一规则显示。</p>
-          <p><strong>县级政区与府州地块</strong>：历史县治、府州多边形与 1911 年县级地块取自 CHGIS V6（哈佛大学费正清中国研究中心、复旦大学历史地理研究中心，2016）。县治点与府州多边形都带有起讫年，浏览器按当前年份逐年筛选；1820、1911 年另用 CHGIS 官方切片。本版已移除由县治点生成的泰森多边形（Voronoi）以及按最近县治合并出的“府州界线”：那是算法示意，不是历史边界。CHGIS 在 1350 年以后的府州多边形较完整，先秦至宋元仍存在缺环，图中一律有则绘、无则留白。1911 年存有官方县级多边形，经拓扑清理后在较近缩放级别作为**填色的县级地块**显示（缩小时先显示府州底块；页面可点击地块或县治点）；府州地块同样只使用有来源的多边形，不把空白处用算法补成地块。其余年份没有可靠的逐县地块，只显示县治点。民国 1912—1948 年暂无 CHGIS 逐年纪录，图层明确标注为 1911 年基准，不代表各年实际区划。</p>
+          <p><strong>县级政区与府州地块</strong>：历史县治、府州多边形与 1911 年县级地块取自 CHGIS V6（哈佛大学费正清中国研究中心、复旦大学历史地理研究中心，2016）。县治点与府州多边形都带有起讫年，浏览器按当前年份逐年筛选；1820、1911 年另用 CHGIS 官方切片。本版已移除由县治点生成的泰森多边形（Voronoi）以及按最近县治合并出的“府州界线”：那是算法示意，不是历史边界。CHGIS 在 1350 年以后的府州多边形较完整，先秦至宋元仍存在缺环，图中一律有则绘、无则留白。1911 年存有官方县级多边形，经拓扑清理后作为**填色的县级地块**，在逐层展开到府州时与县治点一起显示（页面可点击地块或县治点）；府州地块同样只使用有来源的多边形，不把空白处用算法补成地块。其余年份没有可靠的逐县地块，只显示县治点。民国 1912—1948 年暂无 CHGIS 逐年纪录，图层明确标注为 1911 年基准，不代表各年实际区划。</p>
           <p><strong>现代县级政区</strong>（1949年后）使用 DataV.GeoAtlas 现行区划数据（经 tsycstang/china_geojson），并补充台湾地区2010年县市界（LuLuSaBee/TW-County-GeoJson）及香港、澳门。民国时期暂以1911年县治与县级地块为基准，不代表1912—1948年间实际变化。</p>
           <p>自然地理底图（陆地、河流、湖泊）来自 Natural Earth（公有领域）。底图按 Natural Earth 的洲别只保留<strong>欧洲与亚洲</strong>，沿大陆轮廓裁剪，不再用经纬度矩形硬切；欧洲与亚洲之间以虚线标出乌拉尔山脉—里海—大高加索—黑海—土耳其海峡的欧亚分界。河流为现代水系，仅作方位参照。</p>
           <p><strong>周边政权筛选：</strong>“周边政权”图层只显示与当前朝代交流较多的邻近文明，按西域、大漠、东北、东南亚、青藏、岭南六个方向人工审定；例如唐只显示西域、大漠、东北，明只显示东南亚。南亚（印度诸邦、狮子国等）、北亚林中诸部与通古斯诸部、西亚大食/波斯、欧洲莫斯科大公国、海岛流求/夷洲等不参与绘制，也就不再出现在标签和点击命中中。数据文件仍保留全部邻居，筛选配置在 <code>data/neighbor-scope.js</code>；图层小字会显示本期的实际方向。</p>
@@ -209,7 +210,7 @@
         </section>
         <section>
           <h3>四、操作方式</h3>
-          <p>拖动或点按时间轴；也可在输入框键入年份（如 <code>-221</code>、<code>742</code>）后回车。空格键自动演进；<code>←</code> / <code>→</code> 前后一年；<code>PageUp</code> / <code>PageDown</code> 上下时期；<code>/</code> 搜索年号或帝王；“F”适配当前时期，“G”查看欧亚全图。点击地图上的县治点可查看所属与治所今地；拖拽平移、滚轮或双击缩放；右上角可开关图层。</p>
+          <p>拖动或点按时间轴；也可在输入框键入年份（如 <code>-221</code>、<code>742</code>）后回车。空格键自动演进；<code>←</code> / <code>→</code> 前后一年；<code>PageUp</code> / <code>PageDown</code> 上下时期；<code>/</code> 搜索年号或帝王；“F”适配当前时期，“G”查看欧亚全图。并立政权时点击政权、统一王朝时点击省/道/路可逐层展开下级政区（如 清 → 省 → 府 → 县），展开后的各级仍沿用该政权的色系；左上角返回按钮、面包屑或 Backspace 回到上一层。点击县治点可查看所属与治所今地；拖拽平移、滚轮或双击缩放；右上角可开关图层。</p>
         </section>
         <section class="source-section">
           <h3>五、来源与授权（请务必阅读）</h3>
@@ -222,7 +223,7 @@
             <li>历史地理校核参考：谭其骧主编《中国历史地图集》；帝王纪年参考《中国历史纪年表》及正史本纪。逐条改错、跨图层核对与局限见 <a href="docs/DATA_REVIEW.md" target="_blank" rel="noreferrer">docs/DATA_REVIEW.md</a>。</li>
           </ul>
           <p class="source-warn"><b>重要：</b>本项目包含由 CHGIS V6 派生的历史县治点、府治点、府州多边形与1911年县级地块。这些内容<strong>仅限学习、研究与非商业展示</strong>，不得再分发、转售或用于商业产品。如拟公开发布本项目，请先移除 CHGIS 衍生数据，并向哈佛 Dataverse 获取相应授权。历史政权轮廓来自第三方项目，仍是概略复原；CHGIS 数据本身也有时代与地域缺环，本图不能宣称逐段边界已获史料完全证实，不构成任何现实边界主张或法律依据。</p>
-          <p class="source-license">本项目原创代码与整理数据按 GPL-3.0 发布；CHGIS 衍生部分不适用 GPL-3.0，按上述学术使用条款保留。版本 v1.10 · 2026-12。当前时间轴暂设截止 1911 年，民国、当代数据保留但未启用。</p>
+          <p class="source-license">本项目原创代码与整理数据按 GPL-3.0 发布；CHGIS 衍生部分不适用 GPL-3.0，按上述学术使用条款保留。版本 v1.13 · 2026-12。当前时间轴暂设截止 1911 年，民国、当代数据保留但未启用。</p>
         </section>
       </div>
     </div>

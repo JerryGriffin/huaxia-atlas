@@ -96,6 +96,7 @@ py tools/build_culture.py .
 | `build_geo.py` | Natural Earth 1:50m `land`、`rivers_lake_centerlines`、`lakes`、`admin_0_countries` | `data/geo.js`：只含欧洲与亚洲的陆地/湖泊/河流（按洲别裁剪，苏伊士补入亚洲西奈，楚科奇经度展开至 180°—191°E），并带欧亚分界折线 `divide` |
 | `geo_smoke.js` | 浏览器中的 `data/geo.js`、`window.__atlas` | 校验底图仅含欧亚、无矩形切边、无跨洲线段、图例与「欧亚全图」按钮可用；失败抛出错误 |
 | `neighbor_smoke.js` | 浏览器中的 `data/neighbor-scope.js`、`window.__atlas` | 校验周边政权按时期筛选配置、唐/明/清/北宋的显示与隐藏、图层小字与图层开关 |
+| `hierarchy_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.drillPath` | 校验默认层级：统一王朝（秦/东汉/西晋/元/明/清）首屏为高级政区，并立政权（唐、北宋等）首屏为政权；检查点击展开省→府→县、返回与「天下」、切换年份重算默认层级 |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
@@ -171,6 +172,7 @@ node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 8000 144
 node tools/cdp_run.js . tools/style_smoke.js .build/style-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 8000 1440,900
+node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
 node tools/validate_neighbor_scope.js .
 ```
 

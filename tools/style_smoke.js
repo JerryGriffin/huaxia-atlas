@@ -68,6 +68,17 @@
   check(lujiang && lujiang.jimi && lujiang.level === 'loose', 'Lujiang anfu office is a loose-control jimi cell');
   const chengdu = A.colorInfoForPref('成都府');
   check(chengdu && !chengdu.jimi && chengdu.base === C.regimes.ming, 'ordinary Ming prefecture stays in the Ming colour family');
+  // The live map now paints the hierarchy frontier.  Its child fills must obey
+  // the same regime colour and jimi lightening rules as the legacy cell path.
+  xuanwei.forEach(function (n) {
+    const hv = A.hierColorForPref(n);
+    check(hv && hv.jimi === 'medium' && luminance(hv.fill) > luminance(ming._fillColor),
+      n + ' stays a light medium-control unit in the hierarchy view');
+  });
+  const hMc = A.hierColorForPref('成都府');
+  const hBozhou = A.hierColorForPref('播州宣慰司');
+  check(hMc && !hMc.jimi && luminance(hMc.fill) < luminance(hBozhou.fill),
+    'ordinary Ming prefecture stays darker than its xuanwei neighbour in the hierarchy view');
   const swatch = document.getElementById('legendRegimeSwatch');
   const jimiSwatch = document.getElementById('legendJimiSwatch');
   check(!!swatch && !!jimiSwatch, 'legend has dynamic regime and jimi swatches');

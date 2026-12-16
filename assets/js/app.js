@@ -656,12 +656,12 @@
   // 路/省 etc.), clicking a child reveals 府州, then 县.  The tree is derived
   // from real containment in the active year's data; no borders are invented.
   const HIER_COLOR_VARIANTS = 12;
-  // Stronger hue/light variations than the old cell mosaic, so siblings read
-  // as separate units while every descendant stays in its parent's colour
-  // family.
+  // Child units stay in the root regime's colour family: the hue shift is
+  // deliberately tiny and is applied from the root colour (never accumulated
+  // down the tree), while lightness supplies most of the sibling contrast.
   const HIER_SHIFTS = [
-    [0, 0, 0], [9, -5, 9], [-9, 4, -5], [16, -9, 4], [-15, 7, 11], [5, 9, -9],
-    [-5, -11, 13], [21, 2, -2], [-20, 10, 5], [11, -12, -7], [-11, 12, 9], [24, -5, 7]
+    [0, 0, 0], [1, 2, 4], [-1, -2, -2], [2, 3, 7], [-2, -3, 0], [0, -4, 3],
+    [3, 1, 9], [-3, 0, -4], [1, -5, 5], [-1, 4, 2], [4, -1, 1], [-4, -1, -1]
   ];
   function unitBaseName(name) {
     let s = String(name == null ? '' : name).replace(/\s+/g, '').replace(/（[^）]*）|\([^)]*\)/g, '');
@@ -727,7 +727,7 @@
       const anchor = featureAnchorOf(feature);
       const node = {
         kind: kind, feature: feature, n: (extra && extra.n) || feature.n || '',
-        k: (extra && extra.k) || feature.k || '', role: (extra && extra.role) || feature.r || 'neighbor',
+        k: (extra && extra.k) || feature.k || '', role: (extra && extra.role) || feature.r || '',
         p: (extra && extra.p) || feature.p || '', anchor: anchor,
         point: kind === 'county' || kind === 'early' || !featureHasPolygon(feature),
         parent: null, children: [], depth: 0, _colorIndex: 0, _fillColor: null
@@ -844,6 +844,23 @@
   }
   function visibleChildrenOf(node, layers) {
     return node.children.filter(function (ch) { return nodeVisibleInLayers(ch, layers); });
+  }
+  // 初始层级（用户已确认）：
+  //   1) 统一王朝（只有一个主权政权 main，没有 rival/vassal 并立）不显示王朝
+  //      本身，打开页面/切换年份时直接展开到最高一级政区（郡/道/州/路/省等），
+  //      各县/府再点击逐层展开。
+  //   2) 并立政权时期先停留在政权层，只显示各政权（每个政权一种平涂色）以及
+  //      羁縻/都护等独立单元；点击某个政权后显示它的高级政区，再逐层深入。
+  // 藩属/都护（protectorate）不作为并立政权，也不触发自动展开。
+  function defaultDrillPath(h) {
+    if (!h) return [];
+    const sovereign = h.roots.filter(function (n) {
+      return n.role === 'main' || n.role === 'rival' || n.role === 'vassal';
+    });
+    if (sovereign.length !== 1) return [];
+    const main = sovereign[0];
+    if (main.role !== 'main' || !main.children || !main.children.length) return [];
+    return [main];
   }
   function invalidateHierView() { state.hierView = null; }
   function getHierView() {
@@ -1023,13 +1040,13 @@
     if (dom.countyLayerSub) {
       if (prc) dom.countyLayerSub.textContent = '现行省级、地级、县级真实边界';
       else if (state.year < -221) dom.countyLayerSub.textContent = (period.id === 'zhanguo' && state.year >= -403) ? '战国：仅显示可考县邑点' : (period.id === 'zhanguo' ? '战国初期：诸侯国并立，无县级地块' : '分封制，无县级政区');
-      else if (hasCountyCells) dom.countyLayerSub.textContent = '1911 放大显示县级地块 + 县治点';
-      else dom.countyLayerSub.textContent = 'CHGIS 可考县治，逐年过滤';
+      else if (hasCountyCells) dom.countyLayerSub.textContent = '逐层展开：点击府州后显示县级地块 + 县治点';
+      else dom.countyLayerSub.textContent = '逐层展开：点击府州显示可考县治';
     }
     if (dom.prefLayerTitle) dom.prefLayerTitle.textContent = prc ? '府州界线与名称' : '府州地块与界线';
     if (dom.prefLayerSub) {
       if (prc) dom.prefLayerSub.textContent = '现行地级政区界线';
-      else if (hasCountyCells) dom.prefLayerSub.textContent = '1911 放大后以县级地块为主；府州按名称标示';
+      else if (hasCountyCells) dom.prefLayerSub.textContent = '逐层展开：点击省级单位显示府州真实多边形';
       else dom.prefLayerSub.textContent = 'CHGIS 历史多边形；无则留白';
     }
     if (dom.neighborLayerSub) dom.neighborLayerSub.textContent = neighborScopeText(period);
@@ -1961,6 +1978,11 @@
       return Math.round((v + m) * 255).toString(16).padStart(2, '0');
     }).join('');
   }
+  function rootNodeOf(node) {
+    let r = node;
+    while (r && r.parent) r = r.parent;
+    return r;
+  }
   function rootUnitBaseHex(node) {
     let r = node;
     while (r.parent) r = r.parent;
@@ -1969,13 +1991,39 @@
     if (state.period && /^#[0-9a-fA-F]{6}$/.test(state.period.tint || '')) return state.period.tint;
     return '#b8862b';
   }
+  function hierarchyJimiLevel(node) {
+    let level = null;
+    for (let cur = node; cur; cur = cur.parent) {
+      if (cur.kind !== 'pref' && cur.kind !== 'parcel' && cur.kind !== 'county') continue;
+      const lv = jimiLevelForCell(cur.feature || {});
+      if (lv && levelOrder(lv) > levelOrder(level)) level = lv;
+    }
+    return level;
+  }
+  function rootPolityFillHex(node) {
+    const r = rootNodeOf(node);
+    if (r && r.feature && r.feature.r === 'neighbor') return '#7c8979';
+    if (r && r.kind === 'polity') {
+      const p = polityPaint(r.feature, state.period);
+      if (/^#[0-9a-fA-F]{6}$/.test(p.fill)) return p.fill;
+    }
+    return rootUnitBaseHex(node);
+  }
   function nodeFillHex(node) {
     if (node._fillColor) return node._fillColor;
     if (!node.parent) { node._fillColor = rootUnitBaseHex(node); return node._fillColor; }
-    const parentHex = nodeFillHex(node.parent);
-    const base = hexToHsl(parentHex);
-    const sh = HIER_SHIFTS[node._colorIndex % HIER_SHIFTS.length];
-    node._fillColor = hslaToHex(base.h + sh[0], clamp(base.s + sh[1], 16, 90), clamp(base.l + sh[2], 24, 78));
+    // Every descendant is derived from the ROOT colour (not from its parent's
+    // already-shifted tint), so repeated drill-downs never drift into neon
+    // yellows/greens.  A xuanwei / native-office prefecture (and everything
+    // beneath it) inherits the lighter control-tier tone of the root colour.
+    let rootFill = rootPolityFillHex(node);
+    const jimiLevel = hierarchyJimiLevel(node);
+    if (jimiLevel) rootFill = lightenRegimeColor(rootFill, levelLighten(jimiLevel));
+    const base = hexToHsl(rootFill);
+    const depth = node.depth || 1;
+    const sh = HIER_SHIFTS[(node._colorIndex + depth * 3) % HIER_SHIFTS.length];
+    node._fillColor = hslaToHex(base.h + sh[0], clamp(base.s + sh[1], 18, 74),
+      clamp(base.l + sh[2], 30, jimiLevel ? 82 : 70));
     return node._fillColor;
   }
   function nodePaint(node) {
@@ -2834,6 +2882,8 @@
         '<button type="button" class="drill-crumb' + (i === path.length - 1 ? ' is-current' : '') + '" data-depth="' + i + '" title="回到' + escapeHtml(node.n) + '">' + escapeHtml(node.n) + '</button>';
     });
     if (!path.length) html += '<span class="drill-hint">点击政权逐层展开</span>';
+    else if (path.length === 1 && path[0].kind === 'polity') html += '<span class="drill-hint">点击省 / 道 / 路展开府州</span>';
+    else if (path.length === 2 && path[1].kind === 'region') html += '<span class="drill-hint">点击府州展开县级</span>';
     dom.drillCrumbs.innerHTML = html;
     dom.drillBar.classList.toggle('is-deep', path.length > 0);
     if (dom.drillBack) dom.drillBack.disabled = !path.length;
@@ -2988,7 +3038,7 @@
         '<p class="pc-note">' + (modern ? '现行区划数据来自 DataV.GeoAtlas，并补充台湾地区县市与香港、澳门。' :
           (state.countyMeta && state.countyMeta.baseline ? '本年份暂无逐年纪录，暂用 1911 年基准，不代表该年实际区划。' : '县治为 CHGIS V6 点记录，按当前年份过滤。') +
           '本图不绘制算法生成的县界。' +
-          (state.countyKey === '1911' ? '宣统三年（1911）县级地块取自 CHGIS 官方切片，经拓扑清理后，在较近缩放级别填色显示；缩小时显示府州底块，点击地块或县治点均可定位。' : '')) + '</p>';
+          (state.countyKey === '1911' ? '宣统三年（1911）县级地块取自 CHGIS 官方切片，经拓扑清理后随府州逐层展开；点击府州后以县级地块与县治点显示，点击地块或县治点均可定位。' : '')) + '</p>';
     }
     const closeBtn = dom.placeCard.querySelector('.pc-close');
     if (closeBtn) closeBtn.addEventListener('click', function (e) { e.stopPropagation(); closePlaceCard(); });
@@ -3053,10 +3103,12 @@
     } else {
       state.countyKey = null; state.countyData = null; state.countyMeta = null;
     }
-    // Rebuild the drill-down tree for this year.  A year change always
-    // returns to the top level: every polity is shown flat, one colour each.
-    state.drillPath = [];
+    // Rebuild the drill-down tree for this year.  Every open/year change lands
+    // on the default drill depth: a unified dynasty opens on its high-level
+    // units, while coexisting regimes open on the polity level (one flat
+    // colour each).  See defaultDrillPath.
     state.hierarchy = buildHierarchy(period, year, phase);
+    state.drillPath = defaultDrillPath(state.hierarchy);
     invalidateHierView();
     state.selected = null;
     if (dom.placeCard) dom.placeCard.hidden = true;
@@ -3105,7 +3157,7 @@
     dom.scaleBar = dom.mapScale ? dom.mapScale.querySelector('.scale-bar') : null;
     dom.scaleText = dom.mapScale ? dom.mapScale.querySelector('.scale-text') : null;
     if (dom.mapHint && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
-      dom.mapHint.textContent = '点按地块或县治点查看 · 右上按钮缩放';
+      dom.mapHint.textContent = '点按政权 / 省 / 府逐层展开 · 右上按钮缩放';
     }
     dom.ctx = dom.mapCanvas.getContext('2d');
     state.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.2);
@@ -3117,7 +3169,7 @@
     initMapEngine();
     buildSearchIndex();
     dom.yearSlider.min = '0'; dom.yearSlider.max = String(AXIS_MAX);
-    window.__atlas = { state: state, setYear: setYear, draw: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, fitEurasia: fitEurasia, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, scopedNeighborNames: scopedNeighborNames, drillBack: collapseDrill, drillHome: drillHome, drillToDepth: drillToDepth, expandNode: expandDrillNode, frontier: function () { return getHierView().frontier; }, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); }, colorInfoForPref: function (name) { if (!state.countyData) return null; const prefs = state.countyData.prefs || []; const f = prefs.filter(function (x) { return x.n === name; })[0]; if (!f) return null; const info = cellPaintInfo(f); return { name: f.n, kind: f.k || '', style: info.style, base: info.base, level: info.level, jimi: info.jimi }; } };
+    window.__atlas = { state: state, setYear: setYear, draw: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, fitEurasia: fitEurasia, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, scopedNeighborNames: scopedNeighborNames, drillBack: collapseDrill, drillHome: drillHome, drillToDepth: drillToDepth, expandNode: expandDrillNode, frontier: function () { return getHierView().frontier; }, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); }, colorInfoForPref: function (name) { if (!state.countyData) return null; const prefs = state.countyData.prefs || []; const f = prefs.filter(function (x) { return x.n === name; })[0]; if (!f) return null; const info = cellPaintInfo(f); return { name: f.n, kind: f.k || '', style: info.style, base: info.base, level: info.level, jimi: info.jimi }; }, hierColorForPref: function (name) { if (!state.hierarchy) return null; const node = state.hierarchy.nodes.filter(function (n) { return n.kind === 'pref' && n.n === name; })[0]; if (!node) return null; const lv = hierarchyJimiLevel(node); return { name: node.n, kind: node.k || '', fill: nodeFillHex(node), jimi: lv, parent: node.parent ? node.parent.n : '' }; } };
     setYear(CFG.year.initial, { initial: true, source: 'init', fit: true }).catch(function (err) {
       console.error(err);
       const sub = $('.loading-sub'); if (sub) sub.textContent = '舆图载入失败，请刷新页面重试';
