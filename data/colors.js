@@ -199,6 +199,7 @@
     '黑水都督府': 'medium',
     '哈密卫': 'medium',
     '昆陵、濛池都护府': 'strong',
+    '中天竺': 'nominal',
     '西域长史府': 'medium',
     '归义军': 'loose',
     '沙州归义军': 'loose',
