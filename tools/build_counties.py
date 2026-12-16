@@ -23,6 +23,7 @@ import sys
 root = sys.argv[1]
 sys.path.insert(0, os.path.join(root, '.build', 'pylib'))
 import shapefile
+from shapely import set_precision
 from shapely.geometry import shape, Polygon
 from shapely.ops import unary_union
 
@@ -149,12 +150,160 @@ def parse_year_points(reader, year):
     return out
 
 
-def load_cleaned_1911():
-    """Load the mapshaper-cleaned 1911 coverages.
+def normalize_pref_type_1911(value):
+    """Normalize known CHGIS 1911 prefecture type spellings for comparison."""
+    value = (value or '').strip()
+    return {
+        '州府': '直隶州',
+        'Zhiliting': '直隶厅',
+        '直隶廳': '直隶厅',
+        '路': '府',
+    }.get(value, value)
 
-    The high-resolution source shapefile is inverse-projected once, then
-    mapshaper's topology-aware clean/simplify removes slivers and overlaps
-    without inventing boundaries.  See tools/README.md for the two commands.
+
+def canonical_1911_pref_cells(pref_point_types):
+    """Build the 1911 prefecture cells from the authoritative layers.
+
+    The time-series export contains both the official 1911 slice and older
+    records still active in 1911, including spelling/administrative aliases
+    (澄江府/澂江府, 嘉定府/嘉定州, 酉阳直隶州/酉阳州, ...).  Running mapshaper
+    -clean on that mixture carved many aliases down to near-zero slivers,
+    because clean resolves overlaps by removing area from the later feature.
+    The map then assigned county children to a collapsed parent.
+
+    v1.19 instead resolves the mixed source deterministically:
+
+    1. official pgn_1911_* polygons have first claim (and keep the 1911 type);
+    2. time-series polygons matching an official 1911 prefecture seat name
+       come next, using the official seat's type and normalized CHGIS
+       spellings (州府/直隶州, Zhiliting/直隶厅, 路/府);
+    3. other active polygons (道/部落/盟/旗/地方 etc. needed to preserve
+       coverage) come last.
+
+    A later polygon is dropped when >=98.5% of its area is already claimed by a
+    higher-priority one; otherwise it keeps only its unclaimed remainder.  The
+    small 1.5% allowance prevents duplicate aliases from surviving as slivers
+    while keeping genuine coverage gaps.  No synthetic boundary is created:
+    every output vertex comes from an active authoritative polygon.
+    """
+    pref_point_types = pref_point_types or {}
+    rows = []
+    for f in PREF_POLY_SRC:
+        p = f.get('properties') or {}
+        b, e = p.get('b'), p.get('e')
+        if b is None or e is None or not (int(b) <= 1911 <= int(e)):
+            continue
+        name = (p.get('n') or '').strip()
+        typ = normalize_pref_type_1911(p.get('t'))
+        if not name:
+            continue
+        try:
+            g = shape(f['geometry'])
+        except Exception:
+            continue
+        if not g.is_valid:
+            g = g.buffer(0)
+        if g.is_empty:
+            continue
+        oid = str(p.get('id') or '')
+        if oid.startswith('pgn_1911_'):
+            group = 0
+        elif name in pref_point_types:
+            group = 1
+        else:
+            group = 2
+        type_match = 1 if name in pref_point_types and typ == pref_point_types[name] else 0
+        rows.append((group, -type_match, g.area, name, typ, g))
+
+    # Smaller features first within the same priority: a nested 直隶厅 inside
+    # a 府 should keep its own polygon instead of being swallowed by the larger
+    # unit.  Dropping a mostly-overlapped later feature is handled separately.
+    rows.sort(key=lambda row: (row[0], row[1], row[2]))
+    claimed = None
+    kept = []
+    dropped = 0
+    for group, _type_match, area, name, typ, g in rows:
+        if group == 1 and pref_point_types.get(name):
+            typ = pref_point_types[name]
+        remaining = g if claimed is None else g.difference(claimed)
+        if remaining.is_empty:
+            dropped += 1
+            continue
+        if remaining.area < max(0.0002, area * 0.015) and kept:
+            # This is an alias/sliver of an already claimed feature.  Instead
+            # of creating another tiny cell (or dropping real coverage), give
+            # the small leftover to the nearest kept cell.  The canonical
+            # layer's union then still equals the union of all authoritative
+            # active pref polygons, so no new hole appears in the pref layer.
+            nearest = min(kept, key=lambda item: item['geom'].distance(remaining))
+            nearest['geom'] = unary_union([nearest['geom'], remaining]).buffer(0)
+            dropped += 1
+        else:
+            kept.append({'n': name, 'k': typ, 'geom': remaining})
+        claimed = remaining if claimed is None else unary_union([claimed, remaining])
+
+    # Preserve the coverage envelope of the previous mapshaper-cleaned pref
+    # layer.  mapshaper's snapping can add a thin border that the raw active
+    # union does not contain (about 1 sq deg over the whole country); keeping
+    # that envelope avoids introducing a new visible slit in the county mosaic.
+    # Only the thin leftover pieces are added, to the nearest canonical cell;
+    # the collapsed alias cells themselves are not restored.
+    try:
+        old = json.load(open(os.path.join(root, '.build', 'ref', '1911_prefs_clean.geojson'), encoding='utf-8'))
+        old_union = unary_union([shape(f['geometry']).buffer(0) for f in old.get('features', []) if f.get('geometry')])
+        current_union = unary_union([item['geom'] for item in kept]) if kept else Polygon()
+        extra = old_union.difference(current_union)
+        parts = list(extra.geoms) if extra.geom_type == 'MultiPolygon' else ([extra] if not extra.is_empty else [])
+        extras = 0
+        for part in parts:
+            if part.is_empty or part.area < 0.0002 or not kept:
+                continue
+            nearest = min(kept, key=lambda item: item['geom'].distance(part))
+            nearest['geom'] = unary_union([nearest['geom'], part]).buffer(0)
+            extras += 1
+        print('  preserved', extras, 'old cleaned coverage slivers')
+    except Exception as exc:
+        print('  warning: could not extend canonical pref coverage from old layer:', exc)
+
+    out = []
+    for item in kept:
+        g = item['geom']
+        if g.is_empty:
+            continue
+        # Repair self-touching introduced by merging old coverage slivers.
+        # A 1e-7 deg output grid is fine enough to keep every intersection
+        # point of the shared pref boundaries; coarser grids (1e-4…1e-6)
+        # independently snap neighbouring cells and create overlaps, which
+        # would break the layer partition.  The coordinates are written at
+        # the same 7-decimal precision.
+        g = set_precision(g, 0.0000001, mode='valid_output')
+        if g.is_empty:
+            continue
+        pg = geometry_to_g(g, 7)
+        if pg is None:
+            continue
+        rp = g.representative_point()
+        out.append({
+            'n': item['n'], 'k': item['k'],
+            'xy': [round(rp.x, 3), round(rp.y, 3)],
+            'g': pg,
+        })
+    print('canonical 1911 prefCells:', len(out), 'from', len(rows), 'active polygons; merged',
+          dropped, 'aliases/slivers into neighbouring cells')
+    return out
+
+
+def load_cleaned_1911(pref_point_types=None):
+    """Load the mapshaper-cleaned 1911 county coverage and the authoritative
+    1911 prefecture cells.
+
+    The high-resolution county source shapefile is inverse-projected once,
+    then mapshaper's topology-aware clean/simplify removes slivers and overlaps
+    without inventing boundaries.  The 1911 prefecture cells are rebuilt from
+    the official 1911 slice plus active time-series records with deterministic
+    alias priority (see canonical_1911_pref_cells), because cleaning the mixed
+    alias set directly collapsed several prefectures.  See tools/README.md for
+    the two mapshaper commands and the source description.
     """
     def read(name):
         return json.load(open(os.path.join(root, '.build', 'ref', name), encoding='utf-8'))['features']
@@ -189,7 +338,7 @@ def load_cleaned_1911():
     parcel_src = read('1911_counties_clean_5pct.geojson')
     parcels = compact(parcel_src, True)
     detail_src = read('1911_counties_clean_20pct.geojson')
-    pref_cells = compact(read('1911_prefs_clean.geojson'), False)
+    pref_cells = canonical_1911_pref_cells(pref_point_types)
     # v1.18: keep a second, denser topology-cleaned version of each parcel.
     # The browser uses the 5% copy for overview/drag frames and switches to
     # this 20% copy when the user is zoomed in, where 5% outlines looked
@@ -212,7 +361,7 @@ def load_cleaned_1911():
             detailed += 1
     print('cleaned 1911 parcels', len(parcels), 'detailed', detailed, 'prefCells', len(pref_cells))
     return {
-        'src': 'CHGIS V6 / mapshaper clean',
+        'src': 'CHGIS V6 / mapshaper clean counties; canonical 1911 prefCells',
         'year': 1911,
         'lod': {'overview': '5pct', 'detail': '20pct'},
         'parcels': parcels,
@@ -475,7 +624,7 @@ print('slices.js:', round(len(slices_payload.encode('utf-8')) / 1024, 1), 'KB')
 print('seats', len(seats), 'prefPolys', len(pref_polys), 'prefSeats', len(pref_seats))
 print('slices: 1820 counties', len(C_1820), '; 1911 counties', len(C_1911))
 
-parcels = load_cleaned_1911()
+parcels = load_cleaned_1911({p['n']: p['k'] for p in P_1911 if p['n']})
 parcels_js = ('(function(){\n'
               'window.AtlasData=window.AtlasData||{};\n'
               'window.AtlasData.parcels1911=' + json.dumps(parcels, ensure_ascii=False, separators=(',', ':')) + ';\n'

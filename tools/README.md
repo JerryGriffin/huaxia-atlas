@@ -46,7 +46,7 @@ node .build/tools/node_modules/mapshaper/bin/mapshaper .build/ref/1911_counties_
 node .build/tools/node_modules/mapshaper/bin/mapshaper .build/ref/1911_prefs.geojson -clean -o .build/ref/1911_prefs_clean.geojson
 ```
 
-mapshaper 的 `clean` 会去除重复几何与碎片、修复重叠；`build_counties.py` 会读取其输出。`1911_counties_full.geojson` 与 `1911_prefs.geojson` 由 1911 官方 shapefile / 时间序列导出按 `gk19_to_wgs84` 反投影生成；该反投影函数保留在 `build_counties.py` 中。
+mapshaper 的 `clean` 会去除重复几何与碎片、修复重叠。v1.19 起 `build_counties.py` 只用 `1911_counties_clean_5pct.geojson` / `1911_counties_clean_20pct.geojson` 作为 1,971 个县级地块；**1911 府级单元不再直接取 `1911_prefs_clean.geojson`**（该文件把官方 1911 切片与活跃时间序列的别名叫法混在一起清理，导致多个 canonical 府被削成近零碎面），而是从 `.build/raw/pref_polygons.geojson` 的活跃记录和 1911 官方府治点按 `canonical_1911_pref_cells()` 的优先级重建（见 `tools/README.md` 下文 `parcels-1911.js` 说明）。`1911_prefs_clean.geojson` 仅作为旧覆盖包络，用来保留 1.02 平方度的边界细条，union 后再并入最近的 canonical 府级单元。`1911_counties_full.geojson` 与 `1911_prefs.geojson` 由 1911 官方 shapefile / 时间序列导出按 `gk19_to_wgs84` 反投影生成；该反投影函数保留在 `build_counties.py` 中。
 
 `.build/jsm/` 里的三个文件来自 [江山时序](https://github.com/DeanChensj/jiangshan-map) 仓库的 `js/atlas_boot.js`、`js/atlas_snapshots.js`、`js/map_data.js`；从该仓库下载后请分别重命名为 `js__atlas_boot.js`、`js__atlas_snapshots.js`、`js__map_data.js` 再放入 `.build/jsm/`，以匹配 `build_polities.js` 的读取路径。
 
@@ -101,7 +101,8 @@ py tools/build_culture.py .
 | `interaction_smoke.js` | 浏览器中的 `window.__atlas`、年份/搜索输入、指针与键盘事件 | 校验输入年份提交、Esc/pointercancel/lostpointercapture、换年后的悬浮清理、双击缩放回滚、海面屏蔽命中、Ctrl+F 不被劫持、数据载入失败回滚到上一个成功年份 |
 | `label_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D `fillText` 记录 | 校验 742 年关中密集府/县点全部获得标签、标签框不越界不重叠；校验 742 年渤海视图下突厥与渤海标签位于各自可见可点区域 |
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠/孔洞由府级底块覆盖 |
-| `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 5%/20% LOD 切换，以及济南府高倍下同一县只标一次 |
+| `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、5%/20% LOD 切换，以及济南府高倍下同一县只标一次 |
+| `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
@@ -124,7 +125,7 @@ py tools/build_culture.py .
 `data/counties/parcels-1911.js` 的 `window.AtlasData.parcels1911` 包含：
 
 - `parcels`：1,971 个经拓扑清理的 1911 县级地块，字段 `n`、`k`、`p`、`xy`、`g`；`g` 为真实 `Polygon/MultiPolygon`（5% 共享边界简化，概览用）。v1.18 起每项另有 `gd`：同一要素的 20% 共享边界简化副本（高倍用），由 mapshaper 对两版分别做拓扑清理并保持相同要素顺序。
-- `prefCells`：392 个清理后的 1911 府州底块，字段 `n`、`k`、`xy`、`g`。1911 县级地块并集内仍有 18 处府级空白（察哈尔、哈密厅、松潘厅等只有旗/土司/厅级单位、没有县级多边形）；它们全部落在 `prefCells` 内，父级展开时由祖先多边形托底，不产生可见空洞。
+- `prefCells`：386 个 canonical 1911 府州底块，字段 `n`、`k`、`xy`、`g`。v1.19 起不再直接使用混合别名清理后的 `1911_prefs_clean.geojson`：`build_counties.py` 对 394 个活跃 1911 府级源多边形按“官方 `pgn_1911_*` 切片（47 个）→官方 1911 府治名称/类型匹配的时间序列→其余活跃补缺”的优先级重建；同组小面优先，后到面被更高优先级覆盖后仅剩 <1.5% 且与已保留面相邻的碎面并入最近 canonical 面（8 个别名/重复面），最后保留旧清理层 1.02 平方度覆盖包络（1462 处细条并入最近单元），因此 386 个单元无内部重叠、无坍缩面且府级覆盖不缩小。陈旧的 392 个单元曾把嘉定府/澄江府/酉阳直隶州/佛冈厅/上思厅/阳江厅等 canonical 单元中的一方削成近零碎面。1911 县级地块并集内仍有 18 处府级空白（察哈尔、哈密厅、松潘厅等只有旗/土司/厅级单位、没有县级多边形）；它们全部落在 386 个 `prefCells` 内，父级展开时由祖先多边形托底，不产生可见空洞。
 - 顶层 `lod` 为 `{"overview":"5pct","detail":"20pct"}`。浏览器只在 1911 年及其民国暂用基准年份懒加载此文件；`prepareFeature` 同时准备 `g` 与 `gd` 两套顶点，缩放达到 4.5× 时把地块的显示几何换成 `gd`，缩回时换回 `g`（`applyParcelDetail`）。县级地块没有「由点生成」的几何；它们来自官方多边形并经过 mapshaper 清理。
 
 `data/culture/<period>.js` 的 `window.AtlasCulture[periodId]` 按 `phase.key + '@' + phase.f` 分期保存：
@@ -157,7 +158,7 @@ v1.18 起，`blob()` 的起伏改为随角度变化的连续函数并默认采�
 
 - 任何县治记录（`seats`、切片 `counties`）一律没有 `g`；
 - 府州多边形与 1911 地块几何有效、坐标域内、起讫年合法，且带 `src`；
-- 1911 切片有 2,154 个县治点；`parcels-1911.js` 有 1,971 个县级地块与 392 个府州地块；1820 切片有 1,859 个县治点；
+- 1911 切片有 2,154 个县治点；`parcels-1911.js` 有 1,971 个县级地块与 386 个 canonical 府州地块；1820 切片有 1,859 个县治点；
 - 1911 县级地块覆盖的 Shapely 相交对数为 0（如果环境有 shapely）；
 - 精确年视图的县治与府州多边形数量（如 742 年 1,493 个县治，743 年 1,491 个）与参考约束一致；
 - 742 与 743 的县治数不能相同，用于防止“最近基准年”取整回归。
@@ -188,6 +189,7 @@ node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 8000 1
 node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000 1440,900
 node tools/validate_neighbor_scope.js .
 py tools/validate_map_quality.py .
 ```

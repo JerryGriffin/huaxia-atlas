@@ -9,6 +9,9 @@
  *   - small pre-Qin fiefs are no longer ~12-vertex polygons (>= 22 vertices);
  *   - 1911 parcels expose the dense 20% geometry and switch to it at close
  *     zoom while keeping the 5% copy for overview frames;
+ *   - the 1911 prefecture layer has 386 canonical cells, every one has a node,
+ *     collapsed aliases are gone, offshore 定海厅/南澳厅 are attached through the
+ *     nearest-polity fallback;
  *   - at a drilled county view the same county gets exactly one label (the
  *     parcel and its seat point used to print the name twice).
  */
@@ -121,6 +124,25 @@
   const parcels = A.state.countyData.bounds;
   check(parcels.length === 1971, '1911 still has 1971 county parcels');
   check(parcels.every(function (p) { return !!(p._geomBase && p._geomDetail); }), 'every 1911 parcel has both overview and detail geometry');
+  const cells = A.state.countyData.prefCells || [];
+  check(cells.length === 386, '1911 has 386 canonical prefecture cells');
+  const nodeFeat = new Set(A.state.hierarchy.nodes.map(function (n) { return n.feature; }));
+  check(cells.every(function (f) { return nodeFeat.has(f); }), 'every 1911 canonical prefCell has a hierarchy node');
+  const prefNodes = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'pref'; });
+  check(prefNodes.length === 386, '1911 hierarchy contains exactly 386 pref nodes');
+  const cellNames = new Set(cells.map(function (f) { return f.n; }));
+  check(['定海厅', '南澳厅'].every(function (n) { return cellNames.has(n); }),
+    'offshore prefectures 定海厅/南澳厅 survive the canonical layer');
+  check(['定海厅', '南澳厅'].every(function (n) {
+    return prefNodes.some(function (p) { return p.n === n && !!p.parent; });
+  }), '定海厅/南澳厅 have a parent via the nearest-polity fallback');
+  const aliases = ['嘉定州', '澂江府', '酉阳州', '佛岗厅', '上思州', '西藏康部'];
+  const canon = ['嘉定府', '澄江府', '酉阳直隶州', '佛冈厅', '上思厅', '西藏地方', '东胜厅', '沁州'];
+  check(aliases.every(function (n) { return !cellNames.has(n); }) &&
+        canon.every(function (n) { return cellNames.has(n); }),
+    '1911 pref cells use canonical names and no collapsed alias slivers');
+  check(cells.every(function (f) { return f._area && f._area >= 0.001; }),
+    '1911 canonical pref cells are all non-collapsed');
   const li = parcels.filter(function (p) { return p.n === '历城县'; })[0];
   check(!!li, '1911 parcel 历城县 exists');
   A.expandNode(findNode('清'));

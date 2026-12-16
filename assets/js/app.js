@@ -745,7 +745,13 @@
       prev = s;
       s = s.replace(/(直隶州|直隶厅|军民府|宣慰司|宣抚司|安抚司|招讨司|长官司|府|州|厅|县|军|监)$/, '');
     } while (s && s !== prev);
-    return s || String(name == null ? '' : name).trim();
+    const out = s || String(name == null ? '' : name).trim();
+    // 1911 source spelling aliases: the official pref seat layer has 雅州府 and
+    // 阿尔泰地区, while two county records still say 雅安府 / 阿尔泰.  Map them
+    // to the authoritative parent instead of letting those children fall into
+    // an unrelated containing prefecture.
+    const aliases = { '雅安': '雅州', '阿尔泰': '阿尔泰地区' };
+    return aliases[out] || out;
   }
   function featureHasPolygon(f) { return !!(f && f.g && f._polysP && f._polysP.length); }
   function featureAnchorOf(f) {
@@ -828,6 +834,58 @@
       return best;
     }
     function byAreaAsc(a, b) { return (a.feature._area || Infinity) - (b.feature._area || Infinity); }
+    // v1.19: some historical polygons fall just outside the simplified outer
+    // polity outline (offshore prefectures such as 定海厅/南澳厅, frontier
+    // commands, or a prefecture whose seat anchor was simplified away).  Those
+    // used to be dropped from the tree entirely.  For polygon units, fall back
+    // to the nearest polygon of the right parent layer instead of silently
+    // deleting the sourced unit.  "非政区国土/辖地" is explicitly non-admin
+    // land (e.g. Taiwan under Japanese rule, 流求) and must not be adopted by a
+    // Chinese polity through this nearest fallback.
+    function distanceToRingDeg(ring, lon, lat) {
+      let best = Infinity;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const ax = ring[j][0], ay = ring[j][1], bx = ring[i][0], by = ring[i][1];
+        const dx = bx - ax, dy = by - ay;
+        const len2 = dx * dx + dy * dy;
+        let t = len2 ? ((lon - ax) * dx + (lat - ay) * dy) / len2 : 0;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        const qx = ax + t * dx, qy = ay + t * dy;
+        const d = Math.hypot(lon - qx, lat - qy);
+        if (d < best) best = d;
+      }
+      return best;
+    }
+    function distanceToFeatureDeg(f, pt) {
+      if (!f || !f._polysLon || !f._polysLon.length || !pt) return Infinity;
+      if (pointInFeature(f, pt)) return 0;
+      const bl = f._bl;
+      if (bl && isFinite(bl[0])) {
+        const dx = pt[0] < bl[0] ? bl[0] - pt[0] : (pt[0] > bl[2] ? pt[0] - bl[2] : 0);
+        const dy = pt[1] < bl[1] ? bl[1] - pt[1] : (pt[1] > bl[3] ? pt[1] - bl[3] : 0);
+        if (Math.hypot(dx, dy) > 4.5) return Infinity;
+      }
+      let best = Infinity;
+      for (let pi = 0; pi < f._polysLon.length; pi++) {
+        const poly = f._polysLon[pi];
+        for (let ri = 0; ri < poly.length; ri++) {
+          const d = distanceToRingDeg(poly[ri], pt[0], pt[1]);
+          if (d < best) best = d;
+        }
+      }
+      return best;
+    }
+    function nearestPolyNode(list, pt, maxDeg) {
+      let best = null, bestD = maxDeg;
+      for (let i = 0; i < list.length; i++) {
+        const node = list[i];
+        if (node.point || !node.feature || !node.feature._polysLon || !node.feature._polysLon.length) continue;
+        const d = distanceToFeatureDeg(node.feature, pt);
+        if (d < bestD) { bestD = d; best = node; }
+      }
+      return best;
+    }
+    function isNonAdminK(k) { return k === '非政区国土' || k === '非政区辖地'; }
 
     // 1. Top level: every polity is a root (neighbours stay grey leaves).
     const polityNodes = phase.po.map(function (f) {
@@ -841,7 +899,7 @@
     (phase.rg || []).forEach(function (r) {
       const anchor = featureAnchorOf(r);
       if (!anchor) return;
-      const parent = pickContaining(drivable, anchor);
+      const parent = pickContaining(drivable, anchor) || nearestPolyNode(drivable, anchor, 4.5);
       if (!parent) return;
       const node = attach(parent, makeNode('region', r, { n: r.n, k: r.k || '' }));
       regionNodes.push(node);
@@ -854,7 +912,14 @@
     buildPrefUnitFeatures().forEach(function (f) {
       const node = makeNode('pref', f, { n: f.n, k: f.k || '' });
       if (!node.anchor) return;
-      const parent = pickContaining(regionNodes, node.anchor) || pickContaining(drivable, node.anchor);
+      let parent = pickContaining(regionNodes, node.anchor) || pickContaining(drivable, node.anchor);
+      if (!parent && !node.point && !isNonAdminK(node.k)) {
+        const pol = nearestPolyNode(drivable, node.anchor, 4.5);
+        if (pol) {
+          const samePolityRegions = regionNodes.filter(function (rn) { return rn.parent === pol; });
+          parent = nearestPolyNode(samePolityRegions, node.anchor, 2.5) || pol;
+        }
+      }
       if (!parent) return;
       attach(parent, node); prefNodes.push(node);
     });

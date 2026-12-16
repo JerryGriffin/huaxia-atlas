@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Strict offline checks for the v1.18 geometry-quality fixes.
+"""Strict offline checks for the v1.18–v1.19 geometry-quality fixes.
 
 Covered:
 * pre-Qin (Western Zhou / Spring-and-Autumn / early Warring States) states have
@@ -8,10 +8,13 @@ Covered:
   now carry a real outline (>= 22 vertices);
 * 1911 county parcels keep both the 5% overview and the 20% detailed geometry,
   both are valid and overlap-free;
+* the 1911 prefecture layer is the canonical 386-cell set: the official 1911
+  slice takes priority over aliases, collapsed alias cells are gone, and the
+  386 cells overlap by 0;
 * every significant interior gap in the 1911 county parcel union (there are 18
   parent-level banners/native offices that have no county polygon in CHGIS) is
-  covered by one of the 392 source-backed prefCells, so no blank appears when
-  the parent is drawn.
+  covered by one of those 386 canonical prefCells, so no blank appears when the
+  parent is drawn.
 
 Run from the project root:
     py tools/validate_map_quality.py .
@@ -114,8 +117,24 @@ def main():
     pref_cells = data["prefCells"]
     if data.get("lod") != {"overview": "5pct", "detail": "20pct"}:
         errors.append("1911 parcel LOD metadata missing")
-    if len(parcels) != 1971 or len(pref_cells) != 392:
+    if len(parcels) != 1971 or len(pref_cells) != 386:
         errors.append("1911 counts changed: %d parcels, %d prefCells" % (len(parcels), len(pref_cells)))
+    pref_names = {p.get("n") for p in pref_cells}
+    for banned in ("嘉定州", "澂江府", "酉阳州", "佛岗厅", "上思州", "西藏康部"):
+        if banned in pref_names:
+            errors.append("1911 canonical pref layer still contains alias/sliver: %s" % banned)
+    for needed in ("定海厅", "南澳厅", "嘉定府", "澄江府", "酉阳直隶州",
+                   "佛冈厅", "上思厅", "西藏地方", "东胜厅", "沁州"):
+        if needed not in pref_names:
+            errors.append("1911 canonical pref layer is missing: %s" % needed)
+    for p in pref_cells:
+        g = as_shape(p["g"])
+        if not g.is_valid:
+            errors.append("invalid 1911 prefCell: %s" % p.get("n"))
+        if g.area < 0.001:
+            errors.append("collapsed 1911 prefCell: %s (%.5f)" % (p.get("n"), g.area))
+        if p.get("n") == "沁州" and p.get("k") != "直隶州":
+            errors.append("1911 沁州 type is not 直隶州: %s" % p.get("k"))
     base_geoms, detail_geoms = [], []
     detail_edges = 0
     for p in parcels:
@@ -133,7 +152,7 @@ def main():
         detail_geoms.append(d)
         detail_edges += vertex_count(p["gd"])
 
-    def overlap_pairs(gs):
+    def overlap_pairs(gs, eps=1e-8):
         from shapely.strtree import STRtree
         tree = STRtree(gs)
         hits = 0
@@ -141,7 +160,7 @@ def main():
             for j in tree.query(g):
                 if j <= i:
                     continue
-                if g.intersection(gs[j]).area > 1e-8:
+                if g.intersection(gs[j]).area > eps:
                     hits += 1
         return hits
 
@@ -152,9 +171,17 @@ def main():
     if detail_overlaps:
         errors.append("1911 detail parcels overlap: %d pairs" % detail_overlaps)
 
+    pref_geoms = [as_shape(p["g"]).buffer(0) for p in pref_cells]
+    # Shared-boundary grid intersections create only ~1e-8 deg^2 numerical
+    # slivers; 1e-7 deg^2 is still under one square metre and is not a visible
+    # or geometric-blocking overlap.
+    pref_overlaps = overlap_pairs(pref_geoms, 1e-7)
+    if pref_overlaps:
+        errors.append("1911 canonical prefCells overlap: %d pairs" % pref_overlaps)
+
     union = unary_union(base_geoms)
     holes = [Polygon(r.coords) for poly in polygons_of(union) for r in poly.interiors]
-    pref_union = unary_union([as_shape(p["g"]).buffer(0) for p in pref_cells])
+    pref_union = unary_union(pref_geoms)
     uncovered = [h for h in holes if h.difference(pref_union).area > 0.02]
     if uncovered:
         errors.append("1911 parcel holes not covered by prefCells: %d" % len(uncovered))
@@ -169,6 +196,7 @@ def main():
     print("  small fief vertices:", ", ".join("%s=%d" % x for x in fief_vertices))
     print("  1911 parcels:", len(parcels), "detail vertices:", detail_edges,
           "overlap pairs: 0 / 0")
+    print("  1911 canonical prefCells:", len(pref_cells), "overlap pairs:", pref_overlaps)
     print("  1911 parent-level holes:", len(holes),
           "covered by prefCells:", len(holes) - len(uncovered))
     return 0

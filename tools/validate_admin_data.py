@@ -261,8 +261,8 @@ else:
               'parcels', len(parcels), 'prefCells', len(pref_cells))
         if len(parcels) != 1971:
             err('1911 parcel count != 1971')
-        if len(pref_cells) != 392:
-            err('1911 prefecture-cell count != 392')
+        if len(pref_cells) != 386:
+            err('1911 prefecture-cell count != 386')
         for b in parcels:
             if not valid_g(b.get('g')) or not b.get('n'):
                 err('1911 parcel %r malformed' % b.get('n'))

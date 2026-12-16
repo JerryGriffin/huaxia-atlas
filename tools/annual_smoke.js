@@ -42,7 +42,7 @@
   const y1911 = await go(1911);
   check(y1911.countyData.counties.length === 2153, '1911 official slice: 2153 seats');
   check(y1911.countyData.bounds.length === 1971, '1911 has 1971 cleaned county parcels');
-  check(y1911.countyData.prefCells && y1911.countyData.prefCells.length === 392, '1911 has 392 cleaned prefecture cells');
+  check(y1911.countyData.prefCells && y1911.countyData.prefCells.length === 386, '1911 has 386 canonical prefecture cells');
   check(y1911.countyData.counties.every(function (c) { return !c.g; }), '1911 county records are point-only');
 
   const YMAX = window.AtlasConfig.year.max;

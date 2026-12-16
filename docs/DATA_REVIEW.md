@@ -1,6 +1,6 @@
-# v1.3–v1.18 历史政区、地块与文化圈数据校核记录
+# v1.3–v1.19 历史政区、地块与文化圈数据校核记录
 
-日期：2026-12-16（v1.18 补记 2026-12-17）  
+日期：2026-12-16（v1.18–v1.19 补记 2026-12-17）  
 范围：`data/counties/annual/`（前 221—1911 逐年县治点/府州多边形，100 年一桶分片）与 `annual-index.js`、`slices.js`、`data/counties/parcels-1911.js`（1911 年填色地块）、`assets/js/app.js` 的地块渲染与交互，以及 1912—1948、1949 年后的边界处理。
 
 主要来源：CHGIS V6（[Harvard Dataverse](https://dataverse.harvard.edu/dataverse/chgis_v6)，Fairbank Center for Chinese Studies / 复旦大学历史地理研究中心，2016）；时间序列 GeoJSON 整理参考 [xinpzhan/chgis_visualization](https://github.com/xinpzhan/chgis_visualization)；CHGIS 官方 1820/1911 年切片与 1911 年县级多边形从 Harvard Dataverse 取得；历史地理校核参考谭其骧主编《中国历史地图集》（未使用其扫描件或矢量化数据）。1911 年多边形在构建期用 mapshaper（MPL-2.0）做拓扑清理。
@@ -41,8 +41,8 @@
 
 ### `data/counties/parcels-1911.js`
 
-- `parcels`：1,971 个经 mapshaper 拓扑清理与 5% 共享边界简化、再做 6 位坐标取整的县级地块；字段 `n`、`k`、`p`、`xy`、`g`。使用 5% 而不是更密的轮廓，是为了在 1,971 个单元同时显示时仍保持拖动流畅；放大到足够近后显示县级地块，缩小时用同一批 1911 府州底块作为较粗一级的“地块”。
-- `prefCells`：392 个清理后的 1911 府州底块；字段 `n`、`k`、`xy`、`g`。
+- `parcels`：1,971 个经 mapshaper 拓扑清理与 5% 共享边界简化、再做 6 位坐标取整的县级地块；字段 `n`、`k`、`p`、`xy`、`g`，v1.18 起另有 20% 共享边界简化副本 `gd`。`g` 用于概览，`gd` 用于 4.5× 以上高倍视图；两版都由 mapshaper 共享边界拓扑清理，放大时不会撕裂相邻县界。
+- `prefCells`：v1.19 起为 386 个 canonical 1911 府州底块（不再直接取混合别名清理后的 392 个旧结果）；字段 `n`、`k`、`xy`、`g`。生成规则、覆盖包络和 8 个别名/重复面的合并见第 19 节。
 - 该文件只在 1911 年及其民国暂用基准年份懒加载；县级地块不是县治点生成的，来自 CHGIS 官方 1911 年县级多边形。
 
 ## 4. 复核与自查
@@ -61,14 +61,14 @@ node tools/cdp_run.js . tools/annual_smoke.js .build/smoke.png 8000 1440,900
 
 - 10,476 条县治点与切片县治点均无面；
 - 3,927 条府州多边形几何有效且带来源标记；
-- 1911 切片有 2,154 个县治点；`parcels-1911.js` 有 1,971 个县级地块、392 个府州地块；1820 切片有 1,859 个县治点；
+- 1911 切片有 2,154 个县治点；`parcels-1911.js` 有 1,971 个县级地块、386 个 canonical 府州地块；1820 切片有 1,859 个县治点；
 - **1911 年县级地块与府州底块的 Shapely 相交对数均为 0**；
 - 精确年视图：742 年 1,493 县治、743 年 1,491 县治；
 - 1820 年去重后有 1,858 县治、332 个府州多边形；1911 年去重后 2,153 县治、394 个府州多边形。
 
 ### 4.2 浏览器实测（Chrome 无头模式）
 
-- `tools/annual_smoke.js` 的 16 项断言全部通过：742 年 1,493 县治且无面、743 年 1,491 县治、1820 年 1,858 县治与 332 府州多边形、1850 年 1,463 县治、1911 年 2,153 县治、1,971 个县级地块、392 个府州地块、1912 年标注基准、2026 年 2,907 个现行县级政区。
+- `tools/annual_smoke.js` 的 16 项断言全部通过：742 年 1,493 县治且无面、743 年 1,491 县治、1820 年 1,858 县治与 332 府州多边形、1850 年 1,463 县治、1911 年 2,153 县治、1,971 个县级地块、386 个 canonical 府州地块、1912 年标注基准、2026 年 2,907 个现行县级政区。
 - 48 个测试年份（含前 1046、前 771、前 221、742、743、800、1271、1820、1910、1911、1912、1948、1949、2026）全部加载成功，无运行时报错。
 - 交互验收：742 年府州地块可悬浮/点击并显示境内县治点数；1911 年县级地块点击可关联“盐城县”等县治，未配对地块显示“县级地块”卡片；县治点点击仍可打开治所卡片。
 - 800→801 年：选中“浑源县”时保持地点卡片并逐年更新；1912 年起显示“1911 年基准（民国暂用）”。
@@ -441,4 +441,60 @@ node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 144
 - 浏览器：9 个烟雾测试全部 `ok: true`、0 FAIL：annual 16、culture 40、label 12、hierarchy 73、interaction 22、style 61、geo 33、neighbor 73、新增 quality 12。quality 测试确认：前 500 年存在 4 处开缝补片且其中一处已并入当前绘制政权；西周小封国折点数为 24/31/33/35；1911 年 1,971 个地块全部具备双级几何；在济南府深钻视图中高倍切换到 20% 几何、缩回概览切回 5% 几何；“历城县”只标注一次。
 - 目视：`docs/preview-xizhou.png`、`preview-chunqiu.png`、`preview-zhanguo-early.png`、`preview-zhanguo-late.png`、`preview-beisong.png`、`preview-ming.png`、`preview-ming-hierarchy.png`、`preview-qing.png`、`preview-1911.png`、`preview-1911-county.png` 已由最终构建重新截图；前 1000 年、前 500 年的窄空白带已显著收缩，封国轮廓与县级边界在放大后不再呈明显长折线，1911 年同一县的重复标签消失。
 - 证据边界：闭运算只在先秦三个时期使用，半径 0.8° 是用于消除可见断裂的制图阈值，不是史料边界；被填补的通道归属由相邻政权共享边界长度决定，仍是示意性归属。1911 年双级几何仍来自同一套 CHGIS 官方多边形；20% 副本只提高轮廓密度，不改变要素归属。18 处府级空洞没有县级多边形，不应据此宣称 1911 年县级地块已 100% 覆盖全部县级单位。
+
+## 19. v1.19 逐年与逐层权威源核对
+
+### 19.1 严格检查发现的问题
+
+- **1911 府级单元被清理流程削成近零碎面**：`1911_prefs_clean.geojson` 把 47 个官方 1911 切片府级多边形与 347 个活跃时间序列记录一起交给 mapshaper clean。后者中的别名/重复记录彼此完全重合，clean 会从后到面扣掉重叠区，于是至少一方被削成近零碎面，例如澄江府 0.44→0.00001、嘉定州 1.04→0.0055、酉阳直隶州 1.33→0.0031、西藏康部 25.59→0.0098、上思厅 0.258→0.00015、佛岗厅 0.082→0.00057、阳江厅 0.319→0.0033、南澳厅 0.0057→0.00033 平方度。县级地块的官方 `p` 字段因此可能指向坍缩父面；嘉定府、澄江府等正式府名甚至反而只保留在别名一侧。
+- **府级/高级政区节点因锚点落在简化中国政权之外被静默丢弃**：遍历 -1046..1911 后发现，33 个不同名称的活跃府级多边形和 3 个高级政区（黔中道、征东行省、并州）在对应年份完全没有层级节点；其中 6 个 `非政区国土`（流求、夷洲、东番、台湾、瑠求、琉球）按设计不应作为中国府级单元，但其余中国府州与 3 个高级政区属于层级树漏节点。1911 的定海厅（舟山）、南澳厅（闽粤海岛）两个 canonical prefCell 也因其锚点不在清政权简化岸线内而完全消失。
+- **1911 官方上级与府面几何仍有源内冲突**：在 386 个 canonical prefCells 重建后，仍有 17 个旗治的官方父名（卓索图盟、昭乌达盟、归化城土默特）在 1911 年府州多边形层里没有对应要素；另有 1,094 个县级地块（共 1,971 个）与其官方 `p` 字段对应府的几何重合不足 99%（其中 22 个几乎完全落在另一个府内，如崖州、登科府地方、巴安府地方、榆树厅、淄川县等）。这是 CHGIS 官方 county 属性、county 多边形与 pref 多边形三组源数据之间的不一致，并非 `build_counties.py` 的范围或几何处理错误；不能靠按几何反推改写县级官方上级字段来“修好”。
+- **1,971 个县级地块并集并非完整覆盖府级底块**：其内部 18 处环状空白共 48.54 平方度，全部位于只有旗/土司/厅级单位而 CHGIS 无县级多边形的区域（察哈尔、哈密厅、松潘厅等）；386 个 canonical prefCells 中有 74 个没有任何县级子地块，其余 312 个也只有部分县级子地块。不能据此声称 1911 年每府都被县级地块完整细分。
+
+### 19.2 修复
+
+- **1911 府级单元权威重建（`tools/build_counties.py::canonical_1911_pref_cells`）**
+  - 输入改为全部 394 个活跃 1911 府级源多边形（47 个官方 `pgn_1911_*` 切片 + 347 个时间序列活跃记录）与 1911 官方府治点。
+  - 优先级：官方 1911 切片 →官方府治名称/类型匹配的时间序列（类型归一 州府→直隶州、Zhiliting/直隸廳→直隶厅、路→府，同优先组小面优先）→其余活跃补缺。后到面被更高优先面覆盖后剩余面积低于原面积的 1.5% 时，将其并给最近的 canonical 面，不再保留碎面；源数据中 8 个别名/重复记录被并入。
+  - 结果：386 个 canonical prefCells（383 个不同名称；凤凰厅、太平府、临江府各有两地同名，保留为独立单元）、0 个近零碎面、0 对可检出内部重叠。此外保留旧 `1911_prefs_clean.geojson` 的覆盖包络（约 1.02 平方度、1,462 处细条并入最近单元），使 canonical 府级 union 面积 1,172.59 平方度、旧清理层 1,172.74 平方度，不扩大 18 处府级空洞。输出用 1e-7° 网格做 `valid_output`，避免粗网格独立吸附造成新的府/府重叠。
+  - 县级 1,971 个地块与 20% 高倍 `gd` 副本不变；`prefCells` 由 392 个旧混合结果改为 386 个 canonical 结果。
+- **层级树最近父级回退（`assets/js/app.js`）**
+  - 对高级政区（`phase.rg`）和带多边形的府级单元：先做原包含测试；失败后按点到多边形边界的最近距离（度）挂到最近中国政权；府级单元先找该政权下最近的高级政区，再退回政权。阈值 4.5°，高级政区/府级链路 2.5°；`非政区国土/非政区辖地` 不参与回退，避免把流求、台湾日占等非政区土地错误归入中国政权。
+  - 结果：全量 2,957 个可选年中，所有政权、所有高级政区、所有活跃中国府州多边形、所有 1911 县级地块与 386 个 1911 canonical prefCells 都在层级树内；定海厅恢复为浙江下、南澳厅恢复为广东下的府级节点。
+  - 官方名称归一：在 `unitBaseName()` 增加 雅安→雅州、阿尔泰→阿尔泰地区，使两个源内异写父名与 canonical 府级单元匹配。17 个旗治的盟级父面缺失属于源内层级缺口，未补造盟的边界或点位。
+- **逐年全量审计工具**
+  - 新增 `tools/all_years_smoke.js`：-1046..1911 共 2,957 个可选年（跳过公元 0 年）逐年 `setYear`，检查无异常、时期/阶段/层级可用、前沿非空、全部 polity/region/活跃中国府州多边形/1911 县级与府级多边形都在树内、1820 与 1911 官方县治全在树内。
+  - 审计同时报告源级缺口：县治点在所有中国政权外、导致无中国父级的实例共 8,824 个（年×要素）；仅有治所点、无多边形父级的府州标签实例 4,019 个；未纳入政权的 `非政区国土/辖地` 实例 1,600 个。这些不是本轮层级构建造成的丢失，未用无根据的几何或坐标强行挂接。
+  - `tools/quality_smoke.js` 增加 canonical 1911 府级断言（386 单元格、386 pref 节点、离线/岛厅恢复、无坍缩别名）；`annual_smoke.js` 改为检查 386 个 prefCells。`validate_admin_data.py` 与 `validate_map_quality.py` 同步 canonical 计数、prefCell 有效性/重叠和 1e-7° 数值容差。
+
+### 19.3 校验
+
+```powershell
+node --check assets/js/app.js data/config.js data/counties/annual-index.js
+Get-ChildItem data\culture\*.js, data\gapfix\*.js, data\counties\annual\*.js | ForEach-Object { node --check $_.FullName }
+py tools/validate_preqin.py .
+py tools/validate_gapfix.py .
+py tools/validate_admin_data.py .
+py tools/validate_map_quality.py .
+node tools/cdp_run.js . tools/annual_smoke.js .build/annual-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/label_smoke.js .build/label-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/style_smoke.js .build/style-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000 1440,900
+```
+
+- 离线：`validate_preqin.py` 通过；`validate_gapfix.py` 通过（2,030 处补片、222 个分期、0 目标不匹配、0 无效、0 补片覆盖任何源政权、0 残留空洞）；`validate_admin_data.py` 通过（1,971 个县级地块、386 个 prefCells、1911 地块 0 重叠）；`validate_map_quality.py` 通过（先秦 23 期无 >0.02 平方度重叠，曹/蔡/陈/卫 24/31/33/35 折点，1,971 个双级地块 0/0 重叠，386 个 canonical prefCells 0 可检出重叠，18 处府级空洞 18 处覆盖）。
+- 浏览器：10 个烟雾测试全部 `ok: true`、0 FAIL，累计 354 项 PASS：annual 16、culture 40、label 12、hierarchy 73、interaction 22、style 61、geo 33、neighbor 73、quality 19、all_years 5。all_years 同时确认 2,957 个年份全部可加载、0 异常、0 空前沿、0 个中国多边形层级漏节点、0 个 1820/1911 官方县治漏节点。
+- 目视：`docs/preview-beisong.png`、`preview-ming.png`、`preview-ming-hierarchy.png`、`preview-qing.png`、`preview-1911.png`、`preview-1911-county.png` 已由最终构建重新截图；1911 视图原先缺失的定海厅/南澳厅等府级单元恢复，`prefCells` 不再出现坍缩成细碎面的嘉定府/澄江府/酉阳直隶州等。
+
+### 19.4 证据边界
+
+- 本轮确认并修复的是**构建/加载逻辑**导致的错误：`prefCells` 被别名清理削碎、府级/高级政区节点因简化岸线漏挂、`非政区国土` 不得当中国府级单元、1911 两个官方名称异写未归一。
+- 未确认来源之间的矛盾无法靠本项目单方面消除：1,094 个县级地块与官方府级 `p` 字段对应府的几何不重合（22 个几乎完全落在另一府内）、17 个旗治的盟级父面在 1911 府州多边形源中缺失、74 个空府的 18 处环状无县级多边形区域，以及大量县治点/府治点没有官方父级。这些都已在数据校核中按实际数值记录，不把上游 CHGIS 的内部矛盾伪装成已经解决，也不凭几何、泰森多边形或人工连线改写官方上级或补造边界。
+- “逐层严格正确”在几何层只能达到**组件完整性**：所有 active 多边形都有节点、父子引用和匹配的官方 `p` 字段；但 CHGIS 不同图层本身并不满足“县多边形 ⊂ 府多边形”的严格拓扑包含关系，若强行做到每层无缝覆盖，就必须修改官方行政归属或府级边界，属于超出权威数据证据的改动。
 
