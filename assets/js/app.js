@@ -68,7 +68,11 @@
     dragging: false, playing: false, speed: 1, reqSeq: 0, playPos: 0, playRaf: 0, playLast: 0,
     layers: { culture: true, counties: true, prefectures: true, neighbors: true, rivers: true },
     view: { cx: 0, cy: 0, scale: 0 }, viewW: 0, viewH: 0, dpr: 1, refScale: 1, minScale: 0, fitTarget: null, autoView: true,
-    anim: null, w: 0, h: 0, drag: null, pointer: { x: 0, y: 0 }, hoverRaf: 0, drawRaf: 0,
+    anim: null, w: 0, h: 0, drag: null, pointer: { x: 0, y: 0 }, pointerInside: false,
+    hoverRaf: 0, drawRaf: 0, clickHistory: [],
+    // Last successfully displayed year/period.  A failed data load rolls back
+    // to these instead of leaving state.year pointing at an unloaded map.
+    shownYear: null, shownPeriod: null,
     geoPrepared: false, loaded: false
   };
   let dom = {};
@@ -113,6 +117,14 @@
     if (!n) return null;
     const y = sign * n;
     if (y < YMIN || y > YMAX) return null;
+    return y;
+  }
+  // Read and normalize the year field.  Also accepts typographic minus/dash
+  // characters typed through some mobile keyboards.
+  function parseYearField() {
+    if (!dom.yearInput) return null;
+    let y = parseYearInput(dom.yearInput.value);
+    if (y === null) y = parseYearInput(String(dom.yearInput.value).replace(/[−—–]/g, '-'));
     return y;
   }
   function hexToRgb(hex) {
@@ -300,7 +312,10 @@
     const lam = x * 3 * (EE.A1 + 3 * EE.A2 * th2 + th6 * (7 * EE.A3 + 9 * EE.A4 * th2)) /
       (2 * Math.sqrt(3) * cos);
     const lat = Math.asin(clamp((2 * Math.sin(th)) / Math.sqrt(3), -1, 1));
-    return [((EE.lon0 + lam) * R2D + 540) % 360 - 180, lat * R2D];
+    // Keep longitude continuous around the central meridian.  Wrapping here
+    // would turn Chukotka's 180–191°E back into −180…−169°, so hover/click
+    // tests could not match the unwrapped eastern basemap and labels.
+    return [(EE.lon0 + lam) * R2D, lat * R2D];
   }
   function projectedBounds(b) {
     const w = b[0], s = b[1], e = b[2], n = b[3];
@@ -1168,10 +1183,22 @@
     dom.yearSlider.addEventListener('pointercancel', endDrag);
     dom.yearInput.addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); commitYearInput(); dom.yearInput.blur(); }
-      else if (e.key === 'Escape') { dom.yearInput.value = formatYear(state.year); dom.yearInput.blur(); }
+      else if (e.key === 'Escape') { e.preventDefault(); dom.yearInput.value = formatYear(state.year); dom.yearInput.blur(); }
     });
-    dom.yearInput.addEventListener('blur', function () { dom.yearInput.value = formatYear(state.year); });
+    // Blur must not discard a valid year the user typed.  In particular,
+    // clicking 「跳转」 moves focus out of the field before its click event,
+    // so the old handler reset the value to the previous year first.
+    dom.yearInput.addEventListener('blur', function () {
+      const typed = parseYearField();
+      if (typed !== null && typed !== state.year) { commitYearInput(); return; }
+      dom.yearInput.value = formatYear(state.year);
+    });
     dom.yearGo.addEventListener('click', function () { commitYearInput(); });
+    // Commit before the button takes focus, so even an invalid entry is
+    // validated (rather than silently reverted) when 「跳转」 is pressed.
+    dom.yearGo.addEventListener('pointerdown', function () {
+      if (document.activeElement === dom.yearInput) commitYearInput();
+    });
     dom.yearInput.addEventListener('focus', function () { dom.yearInput.select(); });
     dom.yearBack.addEventListener('click', function () { stepYear(-1); });
     dom.yearFwd.addEventListener('click', function () { stepYear(1); });
@@ -1234,6 +1261,7 @@
     dom.layerPanel.addEventListener('change', function (e) {
       const input = e.target.closest('input[data-layer]'); if (!input) return;
       state.layers[input.dataset.layer] = input.checked;
+      state.clickHistory.length = 0;
       if (!input.checked) {
         if (input.dataset.layer === 'counties' && state.selected && (state.selected.kind === 'county' || state.selected.kind === 'parcel' || state.selected.kind === 'early')) closePlaceCard();
         if (input.dataset.layer === 'prefectures' && state.selected && state.selected.kind === 'pref') closePlaceCard();
@@ -1266,11 +1294,7 @@
     document.addEventListener('visibilitychange', function () { if (document.hidden) stopPlay(); });
   }
   function commitYearInput() {
-    const raw = dom.yearInput.value;
-    let y = parseYearInput(raw);
-    if (y === null) {
-      y = parseYearInput(raw.replace(/[−—–]/g, '-'));
-    }
+    const y = parseYearField();
     if (y === null) {
       dom.yearInput.classList.add('is-error');
       showToast('请输入 ' + formatYear(YMIN) + ' 至 ' + formatYear(YMAX) + ' 之间的年份；西历无公元 0 年');
@@ -1279,6 +1303,9 @@
       return;
     }
     stopPlay();
+    // The field's blur event and the Go button can both call this for the
+    // same entry; do not rebuild the map twice.
+    if (y === state.year) { dom.yearInput.value = formatYear(y); return; }
     setYear(y, { source: 'input' });
   }
   function stepYear(delta) {
@@ -1313,10 +1340,12 @@
   function fitCurrentPeriod() {
     if (!state.phase) return;
     stopPlay();
+    state.clickHistory.length = 0;
     fitToPeriodContent(state.period, state.phase, { animate: true });
   }
   function fitEurasia() {
     stopPlay();
+    state.clickHistory.length = 0;
     const padding = isMobile() ? 18 : 24;
     state.fitTarget = { bounds: EURASIA_BOUNDS, padding: padding };
     state.autoView = true;
@@ -1498,6 +1527,11 @@
     if (aboutReturnFocus && aboutReturnFocus.focus) { try { aboutReturnFocus.focus(); } catch (e) {} }
   }
   function onGlobalKey(e) {
+    // Inputs and the search box handle their own keys; never act on the same
+    // keydown twice (e.g. Escape closing search must not also drill up).
+    if (e.defaultPrevented) return;
+    // Leave browser shortcuts (Ctrl+F find, Ctrl+±, Ctrl/⌘+G, …) alone.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target, tag = (t && t.tagName || '').toLowerCase(), typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
     if (e.key === 'Escape') {
       if (!dom.aboutModal.hidden) { closeAbout(); return; }
@@ -1509,7 +1543,12 @@
     if (typing) return;
     if (e.key === 'Backspace' && state.drillPath && state.drillPath.length) { e.preventDefault(); collapseDrill(); return; }
     if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); dom.searchInput.focus(); dom.searchInput.select(); return; }
-    if (e.code === 'Space') { if (tag === 'button' || tag === 'a' || t.getAttribute('role') === 'button') return; e.preventDefault(); togglePlay(); return; }
+    if (e.code === 'Space') {
+      if (tag === 'button' || tag === 'a' || (t && t.getAttribute && t.getAttribute('role') === 'button')) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      togglePlay(); return;
+    }
     if (e.key === 'ArrowLeft') { e.preventDefault(); stepYear(e.shiftKey ? -10 : -1); return; }
     if (e.key === 'ArrowRight') { e.preventDefault(); stepYear(e.shiftKey ? 10 : 1); return; }
     if (e.key === 'PageUp') { e.preventDefault(); gotoAdjacentPeriod(-1); return; }
@@ -1529,24 +1568,39 @@
     if (!dom.mapCanvas) return;
     const size = mapSize();
     if (size.w < 2 || size.h < 2) return;
-    state.w = size.w; state.h = size.h; dom.mapCanvas.width = Math.round(size.w * state.dpr); dom.mapCanvas.height = Math.round(size.h * state.dpr);
-    state.refScale = computeFit(EAST_BOUNDS, 26, size.w, size.h).scale;
+    const changed = size.w !== state.w || size.h !== state.h;
+    if (changed) {
+      // A pending fit animation was computed for the old viewport; cancel it
+      // before recomputing, otherwise it would overwrite the new fit.
+      stopAnim();
+      if (state.drag) { state.drag = null; dom.mapStage.classList.remove('is-dragging'); }
+      state.w = size.w; state.h = size.h;
+    }
+    const cw = Math.round(state.w * state.dpr), ch = Math.round(state.h * state.dpr);
+    const bufferChanged = dom.mapCanvas.width !== cw || dom.mapCanvas.height !== ch;
+    if (bufferChanged) { dom.mapCanvas.width = cw; dom.mapCanvas.height = ch; }
+    if (!changed && !bufferChanged) return;
+    state.refScale = computeFit(EAST_BOUNDS, 26, state.w, state.h).scale;
     // The basemap is now Eurasia only.  Let the user zoom out far enough to
     // see the complete Europe+Asia outline without the old rectangular cuts.
-    state.minScale = Math.min(state.refScale * 0.62, computeFit(EURASIA_BOUNDS, 24, size.w, size.h).scale);
-    if (state.autoView && state.fitTarget) {
-      const v = computeFit(state.fitTarget.bounds, state.fitTarget.padding, size.w, size.h);
-      state.view = v; state.viewW = size.w; state.viewH = size.h;
-    } else if (!state.view.scale) {
-      state.view = computeFit(EAST_BOUNDS, 26, size.w, size.h); state.viewW = size.w; state.viewH = size.h;
-    } else {
-      // keep the geographic center while the viewport changes
-      const oldW = state.viewW || size.w, oldH = state.viewH || size.h;
-      const cx = state.view.cx + 0, cy = state.view.cy;
-      state.view = { cx: cx, cy: cy, scale: state.view.scale * Math.min(size.w / oldW, size.h / oldH) };
-      state.viewW = size.w; state.viewH = size.h;
+    state.minScale = Math.min(state.refScale * 0.62, computeFit(EURASIA_BOUNDS, 24, state.w, state.h).scale);
+    if (changed) {
+      if (state.autoView && state.fitTarget && state.fitTarget.bounds) {
+        state.view = computeFit(state.fitTarget.bounds, state.fitTarget.padding, state.w, state.h);
+        state.viewW = state.w; state.viewH = state.h;
+      } else if (!state.view.scale) {
+        state.view = computeFit(EAST_BOUNDS, 26, state.w, state.h); state.viewW = state.w; state.viewH = state.h;
+      } else {
+        // keep the geographic center while the viewport changes
+        const oldW = state.viewW || state.w, oldH = state.viewH || state.h;
+        state.view = { cx: state.view.cx, cy: state.view.cy, scale: state.view.scale * Math.min(state.w / oldW, state.h / oldH) };
+        state.viewW = state.w; state.viewH = state.h;
+      }
+      forgetHover();
     }
+    if (!state.view.scale) state.view = computeFit(EAST_BOUNDS, 26, state.w, state.h);
     requestDraw();
+    refreshHoverAfterView();
   }
   function initMapEngine() {
     dom.mapCanvas = $('#mapCanvas'); dom.ctx = dom.mapCanvas.getContext('2d');
@@ -1585,21 +1639,29 @@
     const canvas = dom.mapCanvas;
     canvas.addEventListener('pointerdown', function (e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // A second finger/secondary pointer must not replace an active drag.
+      if (state.drag) return;
       stopAnim();
       hideTooltip();
       closeLayerPanel();
       const r = canvas.getBoundingClientRect();
+      state.pointerInside = true;
+      state.pointer.x = e.clientX - r.left; state.pointer.y = e.clientY - r.top;
       state.autoView = false;
       state.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, cx: state.view.cx, cy: state.view.cy, scale: state.view.scale, moved: false };
       try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       dom.mapStage.classList.add('is-dragging');
+      updateHoverCursor();
     });
     canvas.addEventListener('pointermove', function (e) {
       const r = canvas.getBoundingClientRect();
+      state.pointerInside = true;
       state.pointer.x = e.clientX - r.left; state.pointer.y = e.clientY - r.top;
       if (state.drag && e.pointerId === state.drag.id) {
         const dx = e.clientX - state.drag.sx, dy = e.clientY - state.drag.sy;
-        if (!state.drag.moved && Math.abs(dx) + Math.abs(dy) > 3) { state.drag.moved = true; hideTooltip(); }
+        if (!state.drag.moved && Math.abs(dx) + Math.abs(dy) > 3) {
+          state.drag.moved = true; state.clickHistory.length = 0; hideTooltip(); forgetHover();
+        }
         if (state.drag.moved) {
           const v = state.view;
           state.view.cx = state.drag.cx - dx / state.drag.scale;
@@ -1618,39 +1680,143 @@
       try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
       if (!d.moved) {
         const r = canvas.getBoundingClientRect();
-        handleMapClick(e.clientX - r.left, e.clientY - r.top, e);
+        const px = e.clientX - r.left, py = e.clientY - r.top;
+        // Remember the state just before this click.  If the browser turns
+        // the next click into a double-click zoom, the pair is rolled back so
+        // a double-click can never expand two drill levels by accident.
+        recordMapClick(px, py);
+        handleMapClick(px, py, e);
       } else {
         state.autoView = false;
       }
+      requestDraw();
+      // An expansion starts a view animation; that animation refreshes hover
+      // when it finishes, so avoid showing a tooltip mid-flight.
+      if (!state.anim) scheduleHover();
+    };
+    const cancelDrag = function (e) {
+      if (!state.drag) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== state.drag.id) return;
+      const id = state.drag.id;
+      state.drag = null;
+      dom.mapStage.classList.remove('is-dragging');
+      try { canvas.releasePointerCapture(id); } catch (err) {}
+      state.clickHistory.length = 0;
+      hideTooltip(); forgetHover();
+      requestDraw();
+      if (state.pointerInside) scheduleHover();
     };
     canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
-    canvas.addEventListener('pointerleave', function () { if (!state.drag) { hideTooltip(); forgetHover(); } });
+    // pointercancel / lostpointercapture mean the gesture was aborted; they
+    // must never be treated as a tap (which could expand a unit).
+    canvas.addEventListener('pointercancel', cancelDrag);
+    canvas.addEventListener('lostpointercapture', function (e) {
+      if (state.drag && e.pointerId === state.drag.id) cancelDrag(e);
+    });
+    canvas.addEventListener('pointerleave', function () {
+      state.pointerInside = false;
+      if (!state.drag) { hideTooltip(); forgetHover(); }
+    });
     canvas.addEventListener('wheel', function (e) {
       e.preventDefault();
-      const factor = Math.exp(-e.deltaY * 0.0013);
+      const r = canvas.getBoundingClientRect();
+      state.pointerInside = true;
+      state.pointer.x = e.clientX - r.left; state.pointer.y = e.clientY - r.top;
+      if (!e.deltaY) return;
+      // Normalize line/page wheel modes and bound the per-event jump so one
+      // high-resolution wheel notch cannot teleport across the whole map.
+      const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? Math.max(1, state.h) : 1);
+      const factor = clamp(Math.exp(-e.deltaY * unit * 0.0013), 0.55, 1.8);
       zoomAt(e.clientX, e.clientY, factor);
     }, { passive: false });
-    canvas.addEventListener('dblclick', function (e) { e.preventDefault(); zoomAt(e.clientX, e.clientY, 1.7); });
+    canvas.addEventListener('dblclick', function (e) {
+      e.preventDefault();
+      restoreClickPair();
+      zoomAt(e.clientX, e.clientY, 1.7);
+    });
     canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+  // Double-click zoom shares the same pointer with the single-click drill-down.
+  // Keep a short rollback record per tap so the dblclick handler can undo the
+  // two click actions before zooming, keeping single clicks instantaneous.
+  function clickSnapshot() {
+    return {
+      drillPath: state.drillPath ? state.drillPath.slice() : [],
+      selected: state.selected || null,
+      placeHidden: !!(dom.placeCard && dom.placeCard.hidden),
+      view: { cx: state.view.cx, cy: state.view.cy, scale: state.view.scale },
+      autoView: state.autoView,
+      fitTarget: state.fitTarget ? { bounds: state.fitTarget.bounds ? state.fitTarget.bounds.slice() : null, padding: state.fitTarget.padding } : null
+    };
+  }
+  function recordMapClick(px, py) {
+    state.clickHistory.push({ t: performance.now(), x: px, y: py, snap: clickSnapshot() });
+    if (state.clickHistory.length > 4) state.clickHistory.shift();
+  }
+  function restoreClickSnapshot(snap) {
+    if (!snap) return;
+    stopAnim();
+    state.drillPath = snap.drillPath.slice();
+    state.selected = snap.selected;
+    if (dom.placeCard) {
+      if (!snap.placeHidden && snap.selected) renderPlaceCard(snap.selected);
+      else dom.placeCard.hidden = true;
+    }
+    state.view = { cx: snap.view.cx, cy: snap.view.cy, scale: snap.view.scale };
+    state.autoView = snap.autoView;
+    state.fitTarget = snap.fitTarget ? { bounds: snap.fitTarget.bounds ? snap.fitTarget.bounds.slice() : null, padding: snap.fitTarget.padding } : null;
+    state.hover = null; hideTooltip();
+    invalidateHierView();
+    updateDrillUI();
+    requestDraw();
+  }
+  function restoreClickPair() {
+    const history = state.clickHistory;
+    if (history.length < 2) { history.length = 0; return false; }
+    const first = history[history.length - 2], second = history[history.length - 1];
+    const paired = (second.t - first.t) <= 1000 && Math.abs(first.x - second.x) <= 14 && Math.abs(first.y - second.y) <= 14;
+    history.length = 0;
+    if (!paired) return false;
+    restoreClickSnapshot(first.snap);
+    return true;
   }
   function closeLayerPanel() {
     if (!dom.layerPanel.hidden) { dom.layerPanel.hidden = true; dom.layersBtn.classList.remove('is-on'); dom.layersBtn.setAttribute('aria-expanded', 'false'); }
   }
   function stopAnim() { if (state.anim) { cancelAnimationFrame(state.anim.raf); state.anim = null; } }
+  // Hover depends on the projected view; refresh it once a view animation has
+  // settled instead of leaving a tooltip/highlight from the old transform.
+  function refreshHoverAfterView() {
+    if (state.pointerInside && !state.drag) scheduleHover();
+  }
   function animateView(target, duration) {
     stopAnim();
-    if (REDUCED || !duration) { state.view = { cx: target.cx, cy: target.cy, scale: target.scale }; requestDraw(); return; }
+    if (!target) return;
+    forgetHover();
+    if (REDUCED || !duration) {
+      state.view = { cx: target.cx, cy: target.cy, scale: target.scale };
+      requestDraw();
+      refreshHoverAfterView();
+      return;
+    }
     const from = { cx: state.view.cx, cy: state.view.cy, scale: state.view.scale };
+    // Zoom feels constant-rate when the scale changes geometrically; linear
+    // scale interpolation makes the last portion of a zoom-in rush.
+    const scaleRatio = (from.scale > 0 && target.scale > 0) ? target.scale / from.scale : 1;
     const start = performance.now();
     const a = { raf: 0 };
     state.anim = a;
     function tick(ts) {
       if (state.anim !== a) return;
       const t = clamp((ts - start) / duration, 0, 1), e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      state.view = { cx: from.cx + (target.cx - from.cx) * e, cy: from.cy + (target.cy - from.cy) * e, scale: from.scale + (target.scale - from.scale) * e };
+      state.view = {
+        cx: from.cx + (target.cx - from.cx) * e,
+        cy: from.cy + (target.cy - from.cy) * e,
+        scale: from.scale * Math.pow(scaleRatio, e)
+      };
       requestDraw();
-      if (t < 1) a.raf = requestAnimationFrame(tick); else state.anim = null;
+      if (t < 1) a.raf = requestAnimationFrame(tick);
+      else { state.anim = null; refreshHoverAfterView(); }
     }
     a.raf = requestAnimationFrame(tick);
   }
@@ -1664,7 +1830,7 @@
       // Fit to the Chinese polities of the current phase (main + concurrent
       // regimes + protectorates).  Neighbouring countries no longer enlarge
       // the viewport just because they are present on the map.
-      const feats = [];
+      let feats = [];
       if (ph) {
         if (ph.cul && ph.cul._polysP && ph.cul._polysP.length) {
           feats.push(ph.cul);
@@ -1704,14 +1870,16 @@
     const ns = clamp(v.scale * factor, minScale, maxScale);
     const ncx = wx - (px - w / 2) / ns, ncy = wy + (py - h / 2) / ns;
     state.view = { cx: ncx, cy: ncy, scale: ns }; state.autoView = false; state.fitTarget = null;
-    hideTooltip(); forgetHover(); requestDraw();
+    state.clickHistory.length = 0;
+    forgetHover(); requestDraw(); refreshHoverAfterView();
   }
   function zoomBy(factor) {
     stopAnim();
     const v = state.view;
     const minScale = state.minScale || state.refScale * 0.62, maxScale = state.refScale * 60;
     state.view = { cx: v.cx, cy: v.cy, scale: clamp(v.scale * factor, minScale, maxScale) };
-    state.autoView = false; state.fitTarget = null; hideTooltip(); forgetHover(); requestDraw();
+    state.autoView = false; state.fitTarget = null; state.clickHistory.length = 0;
+    forgetHover(); requestDraw(); refreshHoverAfterView();
   }
   function getZoomFactor() { return state.refScale ? state.view.scale / state.refScale : 1; }
   function worldAt(px, py) {
@@ -2611,11 +2779,6 @@
         addCand(cands, { text: f.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'county', importance: f._area || 0, screenW: isPoint ? Infinity : sw, screenH: isPoint ? Infinity : sh });
       });
     }
-    // places (a phase may carry its own capitals, e.g. the pre-Qin phases)
-    const places = (phase && phase.places) || (period && period.places) || [];
-    places.forEach(function (pl) {
-      addCand(cands, { text: pl.n, anchor: pl.xy, size: 11.4, priority: 72, weight: 600, font: 'serif', color: 'rgba(93,57,29,.92)', halo: 'rgba(250,245,234,.85)', spacing: 0.6, isLabel: true, kind: 'place', sub: pl.t });
-    });
     // early county points
     if (period.id === 'zhanguo' && state.year >= -403 && state.year < -221) {
       const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
@@ -2763,6 +2926,16 @@
     if (node.kind === 'early') return { kind: 'early', point: node.feature, layer: 'early', node: node };
     return null;
   }
+  function pointInPreparedLand(pt) {
+    const land = state.geo && state.geo.land;
+    if (!land || !land.length) return true;
+    for (let i = 0; i < land.length; i++) {
+      const L = land[i], bb = L.bb;
+      if (pt[0] < bb[0] || pt[0] > bb[2] || pt[1] < bb[1] || pt[1] > bb[3]) continue;
+      if (pointInRing(pt, L.p)) return true;
+    }
+    return false;
+  }
   function hitTest(px, py) {
     const hv = getHierView(), frontier = hv.frontier;
     if (!frontier.length) return null;
@@ -2776,11 +2949,20 @@
       const radius = (node.kind === 'county' || node.kind === 'early') ? 10 : 9;
       if ((x - px) * (x - px) + (y - py) * (y - py) <= radius * radius) return hitForNode(node);
     }
-    const wpt = worldAt(px, py), ll = unproject(wpt[0], wpt[1]);
+    const wpt = worldAt(px, py);
+    // Polygon layers are painted through the Natural Earth land mask.  If the
+    // pointer is over open water, the visible map has nothing to hit there.
+    if (!pointInPreparedLand(wpt)) return null;
+    const ll = unproject(wpt[0], wpt[1]);
     for (let i = frontier.length - 1; i >= 0; i--) {
       const node = frontier[i];
       if (node.point) continue;
-      if (pointInFeature(node.feature, ll)) return hitForNode(node);
+      if (!pointInFeature(node.feature, ll)) continue;
+      // Neighbours are painted only outside the cultural sphere; do not let
+      // their unsimplified source polygon steal clicks inside that mask.
+      const role = node.role || (node.feature && node.feature.r) || '';
+      if (role === 'neighbor' && state.phase && state.phase.cul && pointInFeature(state.phase.cul, ll)) continue;
+      return hitForNode(node);
     }
     return null;
   }
@@ -2816,11 +2998,13 @@
     return html + (hit.node ? drillHintForNode(hit.node) : '');
   }
   function scheduleHover() {
-    if (state.hoverRaf) return;
+    if (!state.pointerInside || state.drag || state.hoverRaf) return;
     state.hoverRaf = requestAnimationFrame(function () { state.hoverRaf = 0; doHover(); });
   }
   function doHover() {
-    if (state.drag) return;
+    // A scheduled frame may fire after the pointer left the canvas or a drag
+    // started; do not resurrect a stale tooltip in that case.
+    if (state.drag || !state.pointerInside) return;
     const hit = hitTest(state.pointer.x, state.pointer.y);
     const changed = !sameHit(hit, state.hover);
     state.hover = hit;
@@ -2836,7 +3020,13 @@
     if (a.kind === 'early') return a.point === b.point;
     return false;
   }
-  function forgetHover() { if (state.hover) { state.hover = null; requestDraw(); } }
+  function forgetHover() {
+    // Also cancel a queued hover rAF: callers that still want a highlight
+    // (after a zoom/fit animation, for example) reschedule it explicitly.
+    if (state.hoverRaf) { cancelAnimationFrame(state.hoverRaf); state.hoverRaf = 0; }
+    hideTooltip();
+    if (state.hover) { state.hover = null; requestDraw(); }
+  }
   function showTooltip(html, x, y) {
     if (!dom.hoverTip) return;
     dom.hoverTip.innerHTML = html; dom.hoverTip.hidden = false;
@@ -2892,13 +3082,11 @@
     state.drillPath = path || [];
     state.selected = null;
     if (dom.placeCard) dom.placeCard.hidden = true;
-    state.hover = null; hideTooltip();
+    forgetHover();
     invalidateHierView();
     updateDrillUI();
     if (focusNode) fitToNode(focusNode);
     else if (state.period && state.phase) {
-      const padding = isMobile() ? 22 : 38;
-      state.fitTarget = { bounds: null, padding: padding };
       fitToPeriodContent(state.period, state.phase, { animate: true });
     }
     requestDraw();
@@ -2912,14 +3100,16 @@
   }
   function collapseDrill() {
     if (!state.drillPath || !state.drillPath.length) return;
+    state.clickHistory.length = 0;
     const path = state.drillPath.slice(0, -1);
     applyDrillPath(path, path.length ? path[path.length - 1] : null);
   }
   function drillToDepth(depth) {
+    state.clickHistory.length = 0;
     const path = depth < 0 ? [] : (state.drillPath || []).slice(0, depth + 1);
     applyDrillPath(path, path.length ? path[path.length - 1] : null);
   }
-  function drillHome() { if (state.drillPath && state.drillPath.length) applyDrillPath([], null); }
+  function drillHome() { if (state.drillPath && state.drillPath.length) { state.clickHistory.length = 0; applyDrillPath([], null); } }
   function handleMapClick(px, py, ev) {
     const hit = hitTest(px, py);
     if (!hit) {
@@ -3054,6 +3244,7 @@
     const periodChanged = period.id !== state.periodId;
     const mode = countyModeForYear(year);
     state.year = year; state.periodId = period.id; state.period = period;
+    state.clickHistory.length = 0;
     if (periodChanged) activatePeriodUI(period);
 
     let polPromise = null;
@@ -3083,7 +3274,23 @@
       if (seq !== state.reqSeq) return;
     } catch (err) {
       console.error(err);
-      if (seq === state.reqSeq) { setMapStatus(null); showToast('舆图载入失败，请刷新重试'); }
+      if (seq === state.reqSeq) {
+        // Roll back to the last year that actually finished loading instead
+        // of leaving state.year pointing at a map that was never displayed.
+        if (state.shownPeriod) {
+          state.year = state.shownYear;
+          state.periodId = state.shownPeriod.id;
+          state.period = state.shownPeriod;
+          activatePeriodUI(state.shownPeriod);
+          updateYearUI(state.shownPeriod);
+        }
+        setMapStatus(null);
+        showToast('舆图载入失败，请重试');
+        if (!state.loaded) {
+          const sub = $('.loading-sub');
+          if (sub) sub.textContent = '舆图载入失败，请刷新页面重试';
+        }
+      }
       return;
     }
     const pdata = DATA.polities[period.id];
@@ -3112,13 +3319,15 @@
     invalidateHierView();
     state.selected = null;
     if (dom.placeCard) dom.placeCard.hidden = true;
+    state.shownYear = year; state.shownPeriod = period;
+    state.clickHistory.length = 0;
+    forgetHover();
     updateDrillUI();
     updateRegimes();
     updateCulture(period, phase);
     updateMapHeader();
     updateLegendMeta();
     updateYearUI(period);
-    if (state.placeCard && !state.placeCard.hidden && state.selected) renderPlaceCard(state.selected);
     setMapStatus(null);
     requestDraw();
     if ((opts.fit || opts.initial) && phase) fitToPeriodContent(period, phase, { animate: !opts.initial, initial: !!opts.initial });

@@ -97,6 +97,7 @@ py tools/build_culture.py .
 | `geo_smoke.js` | 浏览器中的 `data/geo.js`、`window.__atlas` | 校验底图仅含欧亚、无矩形切边、无跨洲线段、图例与「欧亚全图」按钮可用；失败抛出错误 |
 | `neighbor_smoke.js` | 浏览器中的 `data/neighbor-scope.js`、`window.__atlas` | 校验周边政权按时期筛选配置、唐/明/清/北宋的显示与隐藏、图层小字与图层开关 |
 | `hierarchy_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.drillPath` | 校验默认层级：统一王朝（秦/东汉/西晋/元/明/清）首屏为高级政区，并立政权（唐、北宋等）首屏为政权；检查点击展开省→府→县、返回与「天下」、切换年份重算默认层级 |
+| `interaction_smoke.js` | 浏览器中的 `window.__atlas`、年份/搜索输入、指针与键盘事件 | 校验输入年份提交、Esc/pointercancel/lostpointercapture、换年后的悬浮清理、双击缩放回滚、海面屏蔽命中、Ctrl+F 不被劫持、数据载入失败回滚到上一个成功年份 |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
@@ -112,7 +113,7 @@ py tools/build_culture.py .
 - `prefPolys`：CHGIS V6 时间序列府州多边形，字段 `n`、`k`、`b`/`e`、`xy`、`g`（真实 `Polygon/MultiPolygon`）、`src`。
 - `prefSeats`：府州治所标签记录，字段同 `seats`；浏览器会跳过被同名府州多边形覆盖的标签点。
 - `slices['1820']` / `slices['1911']`：CHGIS 官方 1820/1911 县治点切片，含官方上级字段 `p`。1911 年县级/府州地块不在这个文件中，单独存于 `parcels-1911.js`。
-- 浏览器在 `app.js` 中按当前年份过滤 `b <= y <= e`。前 221—1911 使用逐年时间序列；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注基准；1949 年后改用 `modern.js`。当前 `year.max=1911`，因此 1912 年后的分支和数据文件虽保留但不会在页面加载；超过 1911 的输入会被夹到 1911。
+- 浏览器在 `app.js` 中按当前年份过滤 `b <= y <= e`。前 221—1911 使用逐年时间序列；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注基准；1949 年后改用 `modern.js`。当前 `year.max=1911`，因此 1912 年后的分支和数据文件虽保留但不会在页面加载；年份输入框与搜索框对超出范围的年份会提示范围错误，程序接口 `setYear` 与测试则将超界值夹到 1911。
 
 `data/counties/parcels-1911.js` 的 `window.AtlasData.parcels1911` 包含：
 
@@ -173,6 +174,7 @@ node tools/cdp_run.js . tools/style_smoke.js .build/style-smoke.png 8000 1440,90
 node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 8000 1440,900
 node tools/validate_neighbor_scope.js .
 ```
 
