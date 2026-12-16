@@ -1,6 +1,6 @@
-﻿const fs=require('fs'), path=require('path'), {spawn}=require('child_process');
+const fs=require('fs'), path=require('path'), {spawn}=require('child_process');
 (async()=>{
-  const root=process.argv[2], exprFile=process.argv[3], shot=process.argv[4], waitMs=Number(process.argv[5]||7000), size=process.argv[6]||'1440,900';
+  const root=path.resolve(process.argv[2]), exprFile=process.argv[3], shot=process.argv[4], waitMs=Number(process.argv[5]||7000), size=process.argv[6]||'1440,900';
   const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';
   const port=9333+Math.floor(Math.random()*300);
   const prof=path.join(root,'.build','cdp-'+Date.now());

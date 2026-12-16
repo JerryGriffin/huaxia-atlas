@@ -68,7 +68,11 @@ py tools/validate_admin_data.py .
 py tools/build_modern.py .
 node tools/patch_modern.js .
 py tools/build_geo.py .
+node tools/export_culture_inputs.js .
+py tools/build_culture.py .
 ```
+
+`build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。
 
 > **不要再用泰森多边形补县界或府州界。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除；`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）也一并废弃。`build_counties.py` 现在输出：逐年 CHGIS 县治点、府州多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
 
@@ -78,13 +82,18 @@ py tools/build_geo.py .
 |---|---|---|
 | `build_custom_polities.py` | `.build/hbm/` 中的 world_bc1000、world_bc500、world_2010 | `.build/out/custom_polities.json`（西周、春秋、战国前夜、当代周边政权） |
 | `build_polities.js` | `custom_polities.json`、`.build/jsm/*` | `data/polities/*.js`（22 个时期的分阶段政权、并立政权、周边、道/路/省轮廓） |
+| `export_culture_inputs.js` | `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js` | `.build/culture-input/`（分期政权/区域几何、陆地、台港澳现行轮廓） |
+| `build_culture.py` | `.build/culture-input/` | `data/culture.js`（逐分期并合中国境内政权的完整领土、裁到陆地的文化圈几何与成员） |
 | `build_counties.py` | `.build/raw/` 的 CHGIS 时间序列、1820/1911 官方切片与 `.build/ref/` 清理后的 1911 多边形 | `data/counties/annual.js`（逐年县治/府州）与 `data/counties/parcels-1911.js`（县级地块） |
 | `validate_admin_data.py` | 已生成的 `annual.js` 与 `parcels-1911.js` | 控制台校验报告；失败时非零退出 |
 | `build_modern.py` | DataV `County_Level`、`Provinces`，台湾 2010 县市 | `data/counties/modern.js` |
 | `patch_modern.js` | `data/counties/modern.js` | 清除直辖市内部的「北京城区」等中间层，重新写出现代文件 |
 | `build_geo.py` | Natural Earth land/rivers/lakes | `data/geo.js` |
+| `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
-`data/config.js`、`data/rulers-*.js`、`assets/js/app.js` 与 `index.html` 为手工维护文件，不由上述脚本生成。
+每次改动验证通过后，用 `py tools/sync_github.py -m "说明"` 同步到 GitHub `JerryGriffin/huaxia-atlas` 的 `main` 分支；它比较 Git blob SHA，只上传变化文件，不需要本机安装 git。删除远程文件必须显式传 `--delete PATH`（例如 `docs/preview-modern.png`），避免误删本地副本中没有的远程文件。详见项目根目录 `AGENTS.md`。
+
+`data/config.js`、`data/rulers-*.js`、`assets/js/app.js` 与 `index.html` 为手工维护文件，不由上述脚本生成。`data/config.js` 的 `year.max` 当前暂设为 `1911`：`export_culture_inputs.js` / `build_culture.py` 仍为全部 22 个时期生成数据，`app.js` 在启动时按 `year.max` 过滤活动时期；把 `year.max` 改回 `2026` 即可恢复民国、当代的界面、搜索与时间轴（数据无需重建）。
 
 ## 数据契约（逐年历史县治与地块层）
 
@@ -94,13 +103,20 @@ py tools/build_geo.py .
 - `prefPolys`：CHGIS V6 时间序列府州多边形，字段 `n`、`k`、`b`/`e`、`xy`、`g`（真实 `Polygon/MultiPolygon`）、`src`。
 - `prefSeats`：府州治所标签记录，字段同 `seats`；浏览器会跳过被同名府州多边形覆盖的标签点。
 - `slices['1820']` / `slices['1911']`：CHGIS 官方 1820/1911 县治点切片，含官方上级字段 `p`。1911 年县级/府州地块不在这个文件中，单独存于 `parcels-1911.js`。
-- 浏览器在 `app.js` 中按当前年份过滤 `b <= y <= e`。前 221—1911 使用逐年时间序列；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注基准；1949 年后改用 `modern.js`。
+- 浏览器在 `app.js` 中按当前年份过滤 `b <= y <= e`。前 221—1911 使用逐年时间序列；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注基准；1949 年后改用 `modern.js`。当前 `year.max=1911`，因此 1912 年后的分支和数据文件虽保留但不会在页面加载；超过 1911 的输入会被夹到 1911。
 
 `data/counties/parcels-1911.js` 的 `window.AtlasData.parcels1911` 包含：
 
 - `parcels`：1,971 个经拓扑清理的 1911 县级地块，字段 `n`、`k`、`p`、`xy`、`g`；`g` 为真实 `Polygon/MultiPolygon`。
 - `prefCells`：392 个清理后的 1911 府州底块，字段 `n`、`k`、`xy`、`g`。
 - 浏览器只在 1911 年及其民国暂用基准年份懒加载此文件。县级地块没有「由点生成」的几何；它们来自官方多边形并经过 mapshaper 清理。
+
+`data/culture.js` 的 `window.AtlasCulture[periodId]` 按 `phase.key + '@' + phase.f` 分期保存：
+
+- `g`：当期文化圈的 `Polygon/MultiPolygon`，已在构建期并合、去碎屑、填微小孔洞、简化、按 0.001° 输出网格做精度归约（`valid_output`），并裁到 Natural Earth 陆地。**不设盛清上限**：主王朝、并立政权、都护/羁縻与都司卫所成员按各自完整领土计入（唐安西/北庭/黑水、吐蕃、南诏，明交趾布政司等均保留）；日本、朝鲜、越南、印度、波斯等仅以 `neighbor` 角色出现的周边政权不参与求并。源数据中个别仅有朝贡/羁縻名义的域外政权（如唐代“中天竺”）在构建时按名称排除，防止其被误当作领土。
+- `m`：提供可见面积的成员名称列表（去重；主王朝总会保留）。完全落在陆地掩膜之外的成员不进入 `g` 也不进入 `m`；明交趾布政司现在正常进入。中华人民共和国另有台湾、香港、澳门现行轮廓参与求并，再统一裁到陆地；台湾地区可保留在 `g` 中，香港、澳门极小、低于 1:50m 陆地掩膜分辨率，最终由现代县级图层呈现。`m` 只保留「中华人民共和国」一个文化单元。
+- 浏览器只用这个文件绘制一个合成外缘；各期原始 `rg` 仍留在 `data/polities/*.js` 中供标注与点击，画高级政区线时按陆地与文化圈做裁剪。
+- 如需把某个并立政权或名义羁縻也视为域外而排除，把其名称加入 `build_culture.py` 的 `EXCLUDED_MEMBER_NAMES` 后重新运行构建；只改阈值/名单无需改页面代码。
 
 `validate_admin_data.py` 会检查：
 
@@ -130,6 +146,7 @@ node tools/cdp_run.js . .build/your_probe.js .build/out.png 6000 1440,900
 
 ```powershell
 node tools/cdp_run.js . tools/annual_smoke.js .build/smoke.png 8000 1440,900
+node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 8000 1440,900
 ```
 
 `docs/` 下的四张截图即用此工具从实际页面生成。任何构建工具都无法替代浏览器人工验收；发布前请用真实鼠标与触摸设备完整走一遍交互。

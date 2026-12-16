@@ -7,6 +7,7 @@
   const CFG = window.AtlasConfig;
   const GEO = window.AtlasGeo;
   const RUL = window.AtlasRulers;
+  const CULTURE = window.AtlasCulture = window.AtlasCulture || {};
   const DATA = window.AtlasData = window.AtlasData || {};
   DATA.polities = DATA.polities || {};
   DATA.counties = DATA.counties || {};
@@ -40,14 +41,16 @@
     wudai: ['houliang', 'houtang', 'houjin', 'houhan', 'houzhou'], beisong: ['beisong'], nansong: ['nansong'], yuan: ['yuan'],
     ming: ['ming'], qing: ['qing'], roc: ['roc'], prc: ['prc']
   };
-  const RIVAL_CULTURE_IDS = ['zhanguo', 'sanguo', 'xijin', 'dongjin', 'nanbei', 'wudai'];
   const ROLE_LABELS = { main: '王朝', rival: '并立政权', protectorate: '羁縻 · 都护', neighbor: '周边政权' };
   const KIND_LABELS = { dynasty: '王朝', kingdom: '并立政权', republic: '共和政权', puppet: '傀儡政权' };
   const EAST_BOUNDS = [72, 8, 143, 54];
-  const ERA_BAND_TICKS = [[-1000, '前1000年'], [-500, '前500年'], [1, '公元元年'], [500, '500'], [1000, '1000'], [1500, '1500'], [2000, '2000'], [2026, '2026 今']];
+  const ERA_BAND_BASE_TICKS = [[-1000, '前1000年'], [-500, '前500年'], [1, '公元元年'], [500, '500'], [1000, '1000'], [1500, '1500'], [2000, '2000']];
 
   CFG.periods.forEach(function (p) { if (p.focus === undefined) p.focus = FOCUS[p.id] || p.from; });
-  const PERIODS = CFG.periods.slice().sort(function (a, b) { return a.from - b.from; });
+  const ALL_PERIODS = CFG.periods.slice().sort(function (a, b) { return a.from - b.from; });
+  // The timeline end is controlled by CFG.year.max.  Periods starting after
+  // the cutoff stay in config/data for later restoration but are not active.
+  const PERIODS = ALL_PERIODS.filter(function (p) { return p.from <= YMAX; });
   const PERIOD_BY_ID = {};
   PERIODS.forEach(function (p) { PERIOD_BY_ID[p.id] = p; });
 
@@ -226,6 +229,67 @@
     for (let i = 0; i < ph.rg.length; i++) prepareFeature(ph.rg[i]);
     ph._prepared = true;
     return ph;
+  }
+  // Attach the pre-dissolved cultural sphere for this exact phase.  The key
+  // includes the starting year because a handful of distinct phases share a
+  // name in the source data.
+  function attachCultureGeometry(phase, period) {
+    if (!phase || !period || phase.cul) return phase;
+    const store = CULTURE[period.id];
+    const rec = store && store[phase.key + '@' + phase.f];
+    if (!rec || !rec.g) return phase;
+    phase.cul = prepareFeature({ n: '华夏文化圈', g: rec.g });
+    phase.culMembers = rec.m || [];
+    return phase;
+  }
+  // Used for hit testing / labels only where older data does not have the
+  // pre-dissolved sphere.  These are exactly the polities the build script
+  // dissolves: main dynasties, concurrent Chinese regimes and protectorates.
+  function cultureMemberFeatures(phase) {
+    if (!phase) return [];
+    const out = [];
+    for (let i = 0; i < phase.po.length; i++) {
+      const f = phase.po[i];
+      if (f.r === 'main' || f.r === 'rival' || f.r === 'protectorate') out.push(f);
+    }
+    return out;
+  }
+  function cultureFeatures(phase, period) {
+    if (!phase) return [];
+    if (phase.cul) return [phase.cul];
+    return cultureMemberFeatures(phase);
+  }
+  // Canvas clipping keeps fills and strokes on the Natural Earth land mask.
+  // Natural Earth's 1:50m coastline is the common shoreline for every layer,
+  // so the political/cultural geometry can no longer paint over bays or seas.
+  function clipToLand(ctx) {
+    const gc = state.geo, v = state.view, w = state.w, h = state.h;
+    if (!gc || !gc.land || !gc.land.length) return false;
+    const s = v.scale, cx = v.cx, cy = v.cy;
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gc.land.length; i++) {
+      const L = gc.land[i], bb = L.bb;
+      if ((bb[2] - cx) * s + w / 2 < -24 || (bb[0] - cx) * s + w / 2 > w + 24) continue;
+      if (h / 2 - (bb[3] - cy) * s > h + 24 || h / 2 - (bb[1] - cy) * s < -24) continue;
+      const p = L.p;
+      if (!p || !p.length) continue;
+      any = true;
+      for (let k = 0; k < p.length; k++) {
+        const x = (p[k][0] - cx) * s + w / 2, y = h / 2 - (p[k][1] - cy) * s;
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+    }
+    if (!any) return false;
+    ctx.clip('nonzero');
+    return true;
+  }
+  function clipToFeature(ctx, f) {
+    if (!f || !f._polysP || !f._polysP.length) return;
+    ctx.beginPath();
+    for (let pi = 0; pi < f._polysP.length; pi++) tracePolyPath(ctx, f._polysP[pi]);
+    ctx.clip('evenodd');
   }
   function prepareCountySet(cd) {
     if (!cd || cd._prepared) return cd;
@@ -499,9 +563,24 @@
   }
   function updateCulture(period, phase) {
     const c = period.culture || { members: [], desc: '' };
-    dom.cultureChips.innerHTML = (c.members || []).map(function (m) { return '<span class="culture-chip">' + escapeHtml(m) + '</span>'; }).join('');
+    const raw = (phase && phase.culMembers && phase.culMembers.length) ? phase.culMembers : (c.members || []);
+    // Show the cultural region rather than the incidental occupation label:
+    // "台湾（日占）" -> "台湾", "西藏（驻藏大臣）" -> "西藏".
+    const units = [], seen = Object.create(null);
+    raw.forEach(function (name) {
+      const full = String(name || '').trim();
+      if (!full) return;
+      const short = full.replace(/（[^）]*）/g, '').trim() || full;
+      if (seen[short]) return;
+      seen[short] = 1;
+      units.push({ name: short, full: full });
+    });
+    const shown = units.slice(0, 10);
+    dom.cultureChips.innerHTML = shown.map(function (u) {
+      return '<span class="culture-chip" title="' + escapeHtml(u.full) + '">' + escapeHtml(u.name) + '</span>';
+    }).join('') + (units.length > shown.length ? '<span class="culture-chip culture-chip-more" title="' + escapeHtml(units.map(function (u) { return u.full; }).join('、')) + '">+' + (units.length - shown.length) + '</span>' : '');
     dom.cultureDesc.textContent = c.desc || '';
-    dom.cultureCount.textContent = (c.members && c.members.length) ? c.members.length + ' 个文化单元' : '—';
+    dom.cultureCount.textContent = units.length ? units.length + ' 个文化单元' : '—';
   }
   function mappingLabels(period, phase) {
     if (period.id === 'prc') return DATA.modernTops || [];
@@ -597,6 +676,7 @@
   function buildDynastyRail() {
     let html = '';
     CFG.groups.forEach(function (g) {
+      if (!g.ids.some(function (id) { return !!PERIOD_BY_ID[id]; })) return;
       html += '<div class="rail-group-title">' + escapeHtml(g.title) + '</div>';
       g.ids.forEach(function (id) {
         const p = PERIOD_BY_ID[id]; if (!p) return;
@@ -633,9 +713,11 @@
     });
     dom.eraBand.innerHTML = html;
     let ticks = '';
-    ERA_BAND_TICKS.forEach(function (t, i) {
+    const tickList = ERA_BAND_BASE_TICKS.filter(function (t) { return t[0] < YMAX; });
+    tickList.push([YMAX, YMAX >= 2026 ? '2026 今' : formatYear(YMAX)]);
+    tickList.forEach(function (t, i) {
       const pct = yearToAxis(t[0]) / AXIS_MAX * 100;
-      const cls = 'track-tick' + (i === 0 ? ' tick-start' : '') + (i === ERA_BAND_TICKS.length - 1 ? ' tick-end' : '');
+      const cls = 'track-tick' + (i === 0 ? ' tick-start' : '') + (i === tickList.length - 1 ? ' tick-end' : '');
       ticks += '<span class="' + cls + '" style="left:' + pct.toFixed(3) + '%">' + t[1] + '</span>';
     });
     dom.trackTicks.innerHTML = ticks;
@@ -837,6 +919,7 @@
     Object.keys(RUL.regimes).forEach(function (id) {
       const reg = RUL.regimes[id];
       reg.reigns.forEach(function (reign) {
+        if (reign.start > YMAX) return; // dormant periods after the current cutoff
         const name = reign.name + (reign.personal ? ' · ' + reign.personal : '');
         searchIndex.push({
           kind: 'year', type: '帝王', cls: '', label: name, year: reign.start,
@@ -845,6 +928,7 @@
         });
         if (reign.eras) {
           reign.eras.forEach(function (era) {
+            if (era.s > YMAX) return;
             searchIndex.push({
               kind: 'year', type: '年号', cls: '', label: era.n, year: era.s,
               sub: (reg.full || reg.name) + ' · ' + reign.name + (reign.personal ? ' ' + reign.personal : '') + ' · ' + formatYear(era.s) + '—' + formatYear(era.e),
@@ -1124,17 +1208,20 @@
     if (period.id === 'prc') {
       bounds = [72, 14.5, 135.5, 54.5];
     } else {
-      const keys = (period.culture && period.culture.match) || [];
-      const includeRivals = RIVAL_CULTURE_IDS.indexOf(period.id) !== -1;
+      // Fit to the Chinese polities of the current phase (main + concurrent
+      // regimes + protectorates).  Neighbouring countries no longer enlarge
+      // the viewport just because they are present on the map.
       const feats = [];
       if (ph) {
-        ph.po.forEach(function (f) {
-          if (!f._polysP || !f._polysP.length) return;
-          if (f.r === 'neighbor') {
-            if (!keys.some(function (k) { return (f.n || '').indexOf(k) !== -1; })) return;
-          }
-          feats.push(f);
-        });
+        if (ph.cul && ph.cul._polysP && ph.cul._polysP.length) {
+          feats.push(ph.cul);
+        } else {
+          ph.po.forEach(function (f) {
+            if (f.r === 'neighbor') return;
+            if (!f._polysP || !f._polysP.length) return;
+            feats.push(f);
+          });
+        }
       }
       if (!feats.length && ph) feats = ph.po.slice();
       if (feats.length) {
@@ -1229,17 +1316,6 @@
     }
     ctx.restore();
   }
-  function cultureFeatures(phase, period) {
-    if (!phase) return [];
-    const keys = (period.culture && period.culture.match) || [];
-    const includeRivals = RIVAL_CULTURE_IDS.indexOf(period.id) !== -1;
-    return phase.po.filter(function (f) {
-      if (f.r === 'main') return true;
-      if (includeRivals && f.r === 'rival') return true;
-      if (keys.some(function (k) { return (f.n || '').indexOf(k) !== -1; })) return true;
-      return false;
-    });
-  }
   function roleOrder(f) { return f.r === 'neighbor' ? 0 : (f.r === 'protectorate' ? 1 : (f.r === 'rival' ? 2 : 3)); }
 
   function draw() {
@@ -1261,7 +1337,7 @@
       ctx.beginPath();
       for (let i = 0; i < gc.land.length; i++) {
         const L = gc.land[i], bb = L.bb;
-        if ((bb[2] - v.cx) * v.scale + w / 2 < -40 || (bb[0] - v.cx) * v.scale + w / 2 > w + 40 || h / 2 - (bb[3] - v.cy) * v.scale < -40 || h / 2 - (bb[1] - v.cy) * v.scale > h + 40) continue;
+        if ((bb[2] - v.cx) * v.scale + w / 2 < -40 || (bb[0] - v.cx) * v.scale + w / 2 > w + 40 || h / 2 - (bb[3] - v.cy) * v.scale > h + 40 || h / 2 - (bb[1] - v.cy) * v.scale < -40) continue;
         const p = L.p;
         for (let k = 0; k < p.length; k++) {
           const x = (p[k][0] - v.cx) * v.scale + w / 2, y = h / 2 - (p[k][1] - v.cy) * v.scale;
@@ -1278,7 +1354,7 @@
       ctx.beginPath();
       for (let i = 0; i < gc.lakes.length; i++) {
         const L = gc.lakes[i], bb = L.bb, p = L.p;
-        if ((bb[2] - v.cx) * v.scale + w / 2 < -20 || (bb[0] - v.cx) * v.scale + w / 2 > w + 20 || h / 2 - (bb[3] - v.cy) * v.scale < -20 || h / 2 - (bb[1] - v.cy) * v.scale > h + 20) continue;
+        if ((bb[2] - v.cx) * v.scale + w / 2 < -20 || (bb[0] - v.cx) * v.scale + w / 2 > w + 20 || h / 2 - (bb[3] - v.cy) * v.scale > h + 20 || h / 2 - (bb[1] - v.cy) * v.scale < -20) continue;
         for (let k = 0; k < p.length; k++) { const x = (p[k][0] - v.cx) * v.scale + w / 2, y = h / 2 - (p[k][1] - v.cy) * v.scale; if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
         ctx.closePath();
       }
@@ -1286,26 +1362,30 @@
       ctx.strokeStyle = 'rgba(74,105,110,.24)'; ctx.lineWidth = 0.6; ctx.stroke();
     }
 
+    // Every historical fill/border below shares Natural Earth's land mask.
+    // This removes the old sea incursions (Bohai, coastal shelves, etc.).
+    ctx.save();
+    clipToLand(ctx);
+
     drawPolities(ctx, phase, period, zoom, layers);
 
-    // cultural sphere overlay
-    if (layers.culture && phase) {
-      const cfeat = cultureFeatures(phase, period);
-      if (cfeat.length) {
-        const pattern = ctx.createPattern(state.culturePattern, 'repeat');
-        const hatchAlpha = period.id === 'prc' ? 0.4 : 0.28;
-        ctx.save();
-        for (let ci = 0; ci < cfeat.length; ci++) {
-          const cf = cfeat[ci];
-          if (!visibleFeature(cf, 90)) continue;
-          fillFeature(ctx, cf, pattern, hatchAlpha);
-        }
-        ctx.globalAlpha = 0.72; ctx.strokeStyle = 'rgba(164,119,40,.62)'; ctx.lineWidth = 1.25; ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        cfeat.forEach(function (f) { if (visibleFeature(f, 90)) pathForFeature(ctx, f); });
-        ctx.stroke();
-        ctx.restore();
+    // Cultural sphere: one pre-dissolved geometry per phase, so internal
+    // borders between its member polities vanish instead of producing
+    // overlapping or doubling hatch lines.
+    const cfeat = (layers.culture && phase) ? cultureFeatures(phase, period) : [];
+    if (cfeat.length) {
+      const pattern = ctx.createPattern(state.culturePattern, 'repeat');
+      const hatchAlpha = period.id === 'prc' ? 0.44 : 0.36;
+      ctx.save();
+      for (let ci = 0; ci < cfeat.length; ci++) {
+        const cf = cfeat[ci];
+        if (!visibleFeature(cf, 90)) continue;
+        // Very light gold wash + hatch makes the sphere legible over both
+        // warm and cool polity tints without masking their identity.
+        fillFeature(ctx, cf, 'rgba(196,151,67,.055)', 1);
+        fillFeature(ctx, cf, pattern, hatchAlpha);
       }
+      ctx.restore();
     }
 
     // rivers
@@ -1328,15 +1408,37 @@
       ctx.restore();
     }
 
-    // region boundaries from the atlas hand-drawn high-level polygons
+    // Region boundaries from the atlas hand-drawn high-level polygons.  They
+    // are clipped to the current cultural union as well as to land, so they
+    // stop at the same outer border instead of crossing it or running out to
+    // sea.  A solid inner stroke also avoids dashed edges accumulating where
+    // two regions share the same boundary.
     if (phase && phase.rg && phase.rg.length && period.id !== 'prc') {
       ctx.save();
+      if (phase.cul) clipToFeature(ctx, phase.cul);
       ctx.beginPath();
       phase.rg.forEach(function (r) { if (visibleFeature(r, 80)) pathForFeature(ctx, r); });
       ctx.strokeStyle = 'rgba(246,241,229,.52)'; ctx.lineWidth = 2.4; ctx.stroke();
-      ctx.strokeStyle = 'rgba(53,59,49,.34)'; ctx.lineWidth = 0.9; ctx.setLineDash([5, 3]); ctx.stroke();
+      ctx.strokeStyle = 'rgba(53,59,49,.34)'; ctx.lineWidth = 0.9; ctx.setLineDash([]); ctx.stroke();
       ctx.restore();
     }
+
+    // Single, smooth outer boundary of the cultural sphere.  Drawn after the
+    // region network so the sphere edge stays visually clean and coincident.
+    if (cfeat.length) {
+      ctx.save();
+      ctx.globalAlpha = 0.28; ctx.strokeStyle = 'rgba(255,250,236,.92)'; ctx.lineWidth = 3.2; ctx.setLineDash([]);
+      ctx.beginPath();
+      cfeat.forEach(function (f) { if (visibleFeature(f, 90)) pathForFeature(ctx, f); });
+      ctx.stroke();
+      ctx.globalAlpha = 0.9; ctx.strokeStyle = 'rgba(145,101,27,.86)'; ctx.lineWidth = 1.55; ctx.setLineDash([7, 4]);
+      ctx.beginPath();
+      cfeat.forEach(function (f) { if (visibleFeature(f, 90)) pathForFeature(ctx, f); });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
 
     // county / prefecture cells and boundaries
     if (state.countyData && (layers.counties || layers.prefectures)) drawCounties(ctx, zoom, layers, period);
@@ -1359,8 +1461,7 @@
     for (let i = 0; i < arr.length; i++) {
       const f = arr[i];
       const role = f.r || 'neighbor';
-      const isCulture = layers.culture && ((period.culture.match || []).some(function (k) { return (f.n || '').indexOf(k) !== -1; }) || ((RIVAL_CULTURE_IDS.indexOf(period.id) !== -1) && role === 'rival'));
-      if (role === 'neighbor' && !layers.neighbors && !isCulture) continue;
+      if (role === 'neighbor' && !layers.neighbors) continue;
       if (!visibleFeature(f, 110)) continue;
       let fill, alpha, stroke, lw, dash = null;
       if (role === 'neighbor') {
@@ -1692,8 +1793,7 @@
       // polities
       phase.po.forEach(function (f) {
         const role = f.r || 'neighbor';
-        const isCulture = layers.culture && ((period.culture.match || []).some(function (k) { return (f.n || '').indexOf(k) !== -1; }) || ((RIVAL_CULTURE_IDS.indexOf(period.id) !== -1) && role === 'rival'));
-        if (role === 'neighbor' && !layers.neighbors && !isCulture) return;
+        if (role === 'neighbor' && !layers.neighbors) return;
         if (!f._anchor) return;
         let size, priority, weight, color, halo, spacing = 0;
         if (role === 'main') { size = 21 + Math.min(6, zoom * 1.6); priority = 100; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = size > 24 ? 2 : 1; }
@@ -2131,7 +2231,7 @@
     }
     const pdata = DATA.polities[period.id];
     state.periodData = pdata;
-    const phase = preparePhase(pickPhase(pdata, year));
+    const phase = attachCultureGeometry(preparePhase(pickPhase(pdata, year)), period);
     state.phase = phase;
     // county layer: modern real polygons, or annual historical seats/boundaries
     if (mode && mode.type === 'modern') {
@@ -2188,8 +2288,15 @@
       tbPeriod: $('#tbPeriod'), tbYear: $('#tbYear'), tbPrefix: $('#tbPrefix'), tbEraShort: $('#tbEraShort'), tbFoot: $('#tbFoot'),
       playBtn: $('#playBtn'), yearBack: $('#yearBack'), yearFwd: $('#yearFwd'), yearInput: $('#yearInput'), yearGo: $('#yearGo'),
       prevPeriod: $('#prevPeriod'), nextPeriod: $('#nextPeriod'), todayBtn: $('#todayBtn'), yearSlider: $('#yearSlider'),
-      eraBand: $('#eraBand'), trackTicks: $('#trackTicks'), speedSeg: $('#speedSeg'), mapScaleBar: null
+      eraBand: $('#eraBand'), trackTicks: $('#trackTicks'), speedSeg: $('#speedSeg'), mapScaleBar: null,
+      topRange: $('#topRange'), railFootNote: $('#railFootNote')
     };
+    if (dom.topRange) dom.topRange.textContent = '前 ' + Math.abs(YMIN) + ' — ' + YMAX;
+    if (dom.railFootNote) dom.railFootNote.textContent = '自' + PERIODS[0].name + '至' + PERIODS[PERIODS.length - 1].name + ' · ' + PERIODS.length + ' 个时期';
+    if (dom.todayBtn) {
+      dom.todayBtn.textContent = YMAX >= 2026 ? '今' : formatYear(YMAX);
+      dom.todayBtn.title = YMAX >= 2026 ? '跳至今日（2026）' : '跳至 ' + YMAX + ' 年（当前截止）';
+    }
     dom.scaleBar = dom.mapScale ? dom.mapScale.querySelector('.scale-bar') : null;
     dom.scaleText = dom.mapScale ? dom.mapScale.querySelector('.scale-text') : null;
     if (dom.mapHint && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {

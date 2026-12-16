@@ -41,13 +41,28 @@
   check(y1911.countyData.prefCells && y1911.countyData.prefCells.length === 392, '1911 has 392 cleaned prefecture cells');
   check(y1911.countyData.counties.every(function (c) { return !c.g; }), '1911 county records are point-only');
 
-  const y1912 = await go(1912);
-  check(y1912.countyMeta.baseline === true, '1912 is marked as a 1911 baseline year');
-  check(y1912.countyData.counties.some(function (c) { return c.n === '盐城县' && c.p === '淮安府'; }), '1911 baseline county keeps official parent field');
+  const YMAX = window.AtlasConfig.year.max;
+  if (YMAX >= 2026) {
+    const y1912 = await go(1912);
+    check(y1912.countyMeta.baseline === true, '1912 is marked as a 1911 baseline year');
+    check(y1912.countyData.counties.some(function (c) { return c.n === '盐城县' && c.p === '淮安府'; }), '1911 baseline county keeps official parent field');
 
-  const y2026 = await go(2026);
-  check(y2026.countyKey === 'modern' && y2026.countyData.counties.length === 2907, '2026 uses modern subdivisions');
-  check(y2026.countyData.counties.some(function (c) { return !!c.g; }), 'modern counties retain real polygons');
+    const y2026 = await go(2026);
+    check(y2026.countyKey === 'modern' && y2026.countyData.counties.length === 2907, '2026 uses modern subdivisions');
+    check(y2026.countyData.counties.some(function (c) { return !!c.g; }), 'modern counties retain real polygons');
+  } else {
+    // Current temporary cutoff is 1911: later years must clamp instead of
+    // loading the dormant ROC/PRC layers.
+    const y1912 = await go(1912);
+    check(y1912.year === YMAX && y1912.period.id === 'qing' && y1912.countyMeta.lookupYear === 1911,
+      '1912 is clamped to the 1911 cutoff');
+    check(y1912.countyData.counties.some(function (c) { return c.n === '盐城县' && c.p === '淮安府'; }),
+      '1911 cutoff keeps official county parent field');
+    const y2026 = await go(2026);
+    check(y2026.year === YMAX && y2026.period.id === 'qing', '2026 is clamped to the 1911 cutoff');
+    check(y2026.countyKey === '1911' && y2026.countyData.counties.length === 2153 && !window.AtlasData.counties.modern,
+      'modern layer remains unloaded while the cutoff is 1911');
+  }
 
-  return { ok: true, checks: checks };
+  return { ok: true, yearMax: YMAX, checks: checks };
 })()
