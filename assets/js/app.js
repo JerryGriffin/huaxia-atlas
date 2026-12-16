@@ -1,4 +1,4 @@
-/* =========================================================
+﻿/* =========================================================
    禹迹 · 华夏历代舆图  —  application
    ========================================================= */
 (function () {
@@ -2701,16 +2701,82 @@
     if (!o || !o.text || !o.anchor) return;
     list.push(o);
   }
+  // Screen-space helpers shared by the label layout.  Polygons are labelled at
+  // an interior point of their *visible* part (not merely at a precomputed
+  // anchor that may be off-screen, covered by a neighbour or inside the common
+  // cultural-sphere mask).  Point features fan out around their marker with a
+  // short leader line so dense county clusters still show every name.
+  // Projected-space counterparts of pointInFeature.  Label scans test many
+  // screen cells per polygon; doing them in projected coordinates avoids an
+  // inverse Equal Earth projection (iterative Newton solve) for every cell.
+  function pointInFeatureProjected(f, pt) {
+    if (!f || !f._polysP) return false;
+    const bp = f._bp;
+    if (bp && (pt[0] < bp[0] || pt[0] > bp[2] || pt[1] < bp[1] || pt[1] > bp[3])) return false;
+    const polys = f._polysP;
+    for (let i = 0; i < polys.length; i++) {
+      const poly = polys[i];
+      if (!poly.length) continue;
+      if (pointInRing(pt, poly[0])) {
+        let inHole = false;
+        for (let h = 1; h < poly.length; h++) { if (pointInRing(pt, poly[h])) { inHole = true; break; } }
+        if (!inHole) return true;
+      }
+    }
+    return false;
+  }
+  function labelPolyCoversProjected(entry, pt, cul) {
+    const f = entry && entry.feature;
+    if (!f || !pointInFeatureProjected(f, pt)) return false;
+    const role = entry.role || f.r || '';
+    if (role === 'neighbor' && cul && pointInFeatureProjected(cul, pt)) return false;
+    return true;
+  }
+  function labelFontStacks() {
+    return {
+      serif: '"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif',
+      ui: '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif'
+    };
+  }
+  // Clockwise-ish order in screen coordinates: right, left, up, down, then
+  // diagonals and the intermediate 22.5-degree rays.  Horizontal labels are
+  // wider than tall, so the support distance below accounts for the box shape.
+  const LABEL_RING_DIRS = (function () {
+    const angles = [0, 180, -90, 90, -45, -135, 45, 135, -22.5, -157.5, 22.5, 157.5, -67.5, -112.5, 67.5, 112.5];
+    const out = [];
+    for (let i = 0; i < angles.length; i++) {
+      const a = angles[i] * Math.PI / 180;
+      out.push([Math.cos(a), Math.sin(a)]);
+    }
+    return out;
+  })();
+  function labelRingGaps(maxGap) {
+    const gaps = [];
+    let g = 4, d = 6;
+    while (g <= maxGap) { gaps.push(g); g += d; d += 2; }
+    return gaps;
+  }
   function drawLabels(ctx, zoom, layers, phase, period) {
     const w = state.w, h = state.h, v = state.view;
     const cands = [];
     const isModernLike = period.id === 'prc';
-    if (state.hierarchy) {
+    const hierarchical = !!state.hierarchy;
+    const polyOrder = [];
+    const polyIndex = new Map();
+    if (hierarchical) {
       // Hierarchical mode: only the current frontier is labelled.  Hidden
       // children get no labels, so the top view reads as flat polities.
       const hv = getHierView();
       const isModern = state.countyKey === 'modern';
+      const cul = phase && phase.cul;
       hv.frontier.forEach(function (node) {
+        if (!node.point && node.feature && node.feature._polysP && node.feature._polysP.length) {
+          polyIndex.set(node, polyOrder.length);
+          polyOrder.push({ feature: node.feature, role: node.role || node.feature.r || 'neighbor', anchor: node.anchor || node.feature._anchor, node: node });
+        }
+      });
+      hv.frontier.forEach(function (node) {
+        const pidx = polyIndex.has(node) ? polyIndex.get(node) : -1;
         if (node.kind === 'polity') {
           const f = node.feature, role = node.role || f.r || 'neighbor';
           if (!f._anchor) return;
@@ -2721,10 +2787,10 @@
           else if (role === 'rival') { size = 13.5 + Math.min(3.5, zoom * 0.9); priority = 80; weight = 650; color = 'rgba(35,43,37,.88)'; halo = 'rgba(248,243,233,.72)'; spacing = 0.6; }
           else if (role === 'protectorate') { size = 11.5; priority = 66; weight = 500; color = 'rgba(55,57,48,.7)'; halo = 'rgba(248,243,233,.65)'; }
           else { size = 11 + Math.min(2, zoom * 0.4); priority = 52; weight = 500; color = 'rgba(48,62,55,.7)'; halo = 'rgba(248,243,233,.62)'; }
-          addCand(cands, { text: node.n, anchor: f._anchor, size: size, priority: priority, weight: weight, font: 'serif', color: color, halo: halo, spacing: spacing, isLabel: true });
+          addCand(cands, { text: node.n, anchor: f._anchor, size: size, priority: priority, weight: weight, font: 'serif', color: color, halo: halo, spacing: spacing, isLabel: true, kind: 'polity', role: role, feature: f, node: node, polyIndex: pidx });
         } else if (node.kind === 'region') {
           if (!node.anchor) return;
-          addCand(cands, { text: node.n, anchor: node.anchor, size: isModernLike ? 13.8 : 14.6, priority: 92, weight: 600, font: 'serif', color: 'rgba(59,54,41,.66)', halo: 'rgba(249,245,235,.8)', spacing: 1.4, isLabel: true, kind: 'region' });
+          addCand(cands, { text: node.n, anchor: node.anchor, size: isModernLike ? 13.8 : 14.6, priority: 92, weight: 600, font: 'serif', color: 'rgba(59,54,41,.66)', halo: 'rgba(249,245,235,.8)', spacing: 1.4, isLabel: true, kind: 'region', role: 'region', feature: node.feature, node: node, polyIndex: pidx });
         } else if (node.kind === 'pref') {
           const f = node.feature, anchor = node.anchor; if (!anchor) return;
           const jimi = jimiLevelForCell(f);
@@ -2733,81 +2799,89 @@
             priority: jimi ? 62 : 57, weight: jimi ? 600 : 500, font: 'ui',
             color: jimi ? 'rgba(63,45,29,.82)' : 'rgba(47,56,48,.7)',
             halo: jimi ? 'rgba(251,247,238,.84)' : 'rgba(249,245,235,.7)',
-            spacing: 0, isLabel: true, kind: 'pref'
+            spacing: 0, isLabel: true, kind: 'pref', role: node.role || '', feature: f, node: node, polyIndex: pidx
           });
         } else if (node.kind === 'county' || node.kind === 'parcel') {
           if (zoom < (isModern ? 2.55 : 2.75)) return;
-          const f = node.feature, anchor = node.point ? (f.c || f.xy || node.anchor) : node.anchor;
+          const f = node.feature, anchor = node.anchor;
           if (!anchor) return;
           let sw = Infinity, sh = Infinity;
           if (!node.point) {
             const sb = screenBBox(f); sw = sb[2] - sb[0]; sh = sb[3] - sb[1];
             if (sw < 12 || sh < 10) return;
           }
-          addCand(cands, { text: node.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'county', importance: f._area || 0, screenW: sw, screenH: sh });
+          addCand(cands, { text: node.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: node.kind, role: node.role || '', feature: f, node: node, polyIndex: pidx, importance: f._area || 0, screenW: sw, screenH: sh });
         } else if (node.kind === 'early') {
-          addCand(cands, { text: node.n, anchor: node.anchor, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint' });
+          addCand(cands, { text: node.n, anchor: node.anchor, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint', role: node.role || '', feature: node.feature, node: node, polyIndex: pidx });
         }
       });
     } else {
-    if (phase) {
-      // polities
-      phase.po.forEach(function (f) {
-        const role = f.r || 'neighbor';
-        if (role === 'neighbor' && (!layers.neighbors || !neighborInScope(f, period))) return;
-        if (!f._anchor) return;
-        let size, priority, weight, color, halo, spacing = 0;
-        if (role === 'main' && f._area && f._area < 1.0) { size = 15.2 + Math.min(2, zoom * 0.5); priority = 98; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = 0.6; }
-        else if (role === 'main') { size = 21 + Math.min(6, zoom * 1.6); priority = 100; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = size > 24 ? 2 : 1; }
-        else if (role === 'vassal') { size = 12.6 + Math.min(2.4, zoom * 0.6); priority = 76; weight = 600; color = 'rgba(35,43,37,.9)'; halo = 'rgba(248,243,233,.76)'; spacing = 0.6; }
-        else if (role === 'rival') { size = 13.5 + Math.min(3.5, zoom * 0.9); priority = 80; weight = 650; color = 'rgba(35,43,37,.88)'; halo = 'rgba(248,243,233,.72)'; spacing = 0.6; }
-        else if (role === 'protectorate') { size = 11.5; priority = 66; weight = 500; color = 'rgba(55,57,48,.7)'; halo = 'rgba(248,243,233,.65)'; }
-        else { size = 11 + Math.min(2, zoom * 0.4); priority = 52; weight = 500; color = 'rgba(48,62,55,.7)'; halo = 'rgba(248,243,233,.62)'; }
-        addCand(cands, { text: f.n, anchor: f._anchor, size: size, priority: priority, weight: weight, font: 'serif', color: color, halo: halo, spacing: spacing, isLabel: true });
-      });
-    }
-    // top-level labels
-    const tops = mappingLabels(period, phase);
-    if (tops.length) {
-      tops.forEach(function (t) {
-        const anchor = t.a || t.c || t.xy || (t._feature && t._feature._anchor);
-        if (!anchor) return;
-        const isSea = false;
-        addCand(cands, { text: t.n, anchor: anchor, size: isModernLike ? 13.8 : 14.6, priority: 92, weight: 600, font: 'serif', color: 'rgba(59,54,41,.66)', halo: 'rgba(249,245,235,.8)', spacing: 1.4, isLabel: true, kind: 'region' });
-      });
-    }
-    // prefectures
-    if (layers.prefectures && zoom >= 1.6 && state.countyData && state.countyData.prefs) {
-      const isModern = state.countyKey === 'modern';
-      state.countyData.prefs.forEach(function (f) {
-        const anchor = f.xy || f.c; if (!anchor) return;
-        const jimi = jimiLevelForCell(f);
-        addCand(cands, {
-          text: f.n, anchor: anchor, size: isModern ? 10.4 : 10.8,
-          priority: jimi ? 62 : 57, weight: jimi ? 600 : 500, font: 'ui',
-          color: jimi ? 'rgba(63,45,29,.82)' : 'rgba(47,56,48,.7)',
-          halo: jimi ? 'rgba(251,247,238,.84)' : 'rgba(249,245,235,.7)',
-          spacing: 0, isLabel: true, kind: 'pref'
+      if (phase) {
+        const sortedPo = phase.po.slice().sort(function (a, b) { return roleOrder(a) - roleOrder(b); });
+        sortedPo.forEach(function (f) {
+          if (f._polysP && f._polysP.length) {
+            polyIndex.set(f, polyOrder.length);
+            polyOrder.push({ feature: f, role: f.r || 'neighbor', anchor: f._anchor || f.a, node: null });
+          }
         });
-      });
-    }
-    // counties
-    if (layers.counties && state.countyData && zoom >= (state.countyKey === 'modern' ? 2.55 : 2.75)) {
-      state.countyData.counties.forEach(function (f) {
-        const anchor = f.c || f.xy; if (!anchor) return;
-        const isPoint = !(f._polysP && f._polysP.length);
-        const sb = screenBBox(f); const sw = sb[2] - sb[0], sh = sb[3] - sb[1];
-        if (!isPoint && (sw < 12 || sh < 10)) return;
-        addCand(cands, { text: f.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'county', importance: f._area || 0, screenW: isPoint ? Infinity : sw, screenH: isPoint ? Infinity : sh });
-      });
-    }
-    // early county points
-    if (period.id === 'zhanguo' && state.year >= -403 && state.year < -221) {
-      const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
-      pts.forEach(function (p) {
-        addCand(cands, { text: p.n, anchor: p.xy, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint' });
-      });
-    }
+        // polities
+        sortedPo.forEach(function (f) {
+          const role = f.r || 'neighbor';
+          if (role === 'neighbor' && (!layers.neighbors || !neighborInScope(f, period))) return;
+          if (!f._anchor) return;
+          let size, priority, weight, color, halo, spacing = 0;
+          if (role === 'main' && f._area && f._area < 1.0) { size = 15.2 + Math.min(2, zoom * 0.5); priority = 98; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = 0.6; }
+          else if (role === 'main') { size = 21 + Math.min(6, zoom * 1.6); priority = 100; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = size > 24 ? 2 : 1; }
+          else if (role === 'vassal') { size = 12.6 + Math.min(2.4, zoom * 0.6); priority = 76; weight = 600; color = 'rgba(35,43,37,.9)'; halo = 'rgba(248,243,233,.76)'; spacing = 0.6; }
+          else if (role === 'rival') { size = 13.5 + Math.min(3.5, zoom * 0.9); priority = 80; weight = 650; color = 'rgba(35,43,37,.88)'; halo = 'rgba(248,243,233,.72)'; spacing = 0.6; }
+          else if (role === 'protectorate') { size = 11.5; priority = 66; weight = 500; color = 'rgba(55,57,48,.7)'; halo = 'rgba(248,243,233,.65)'; }
+          else { size = 11 + Math.min(2, zoom * 0.4); priority = 52; weight = 500; color = 'rgba(48,62,55,.7)'; halo = 'rgba(248,243,233,.62)'; }
+          addCand(cands, { text: f.n, anchor: f._anchor, size: size, priority: priority, weight: weight, font: 'serif', color: color, halo: halo, spacing: spacing, isLabel: true, kind: 'polity', role: role, feature: f, node: null, polyIndex: polyIndex.has(f) ? polyIndex.get(f) : -1 });
+        });
+      }
+      // top-level labels
+      const tops = mappingLabels(period, phase);
+      if (tops.length) {
+        tops.forEach(function (t) {
+          const anchor = t.a || t.c || t.xy || (t._feature && t._feature._anchor);
+          if (!anchor) return;
+          const isModern = isModernLike;
+          addCand(cands, { text: t.n, anchor: anchor, size: isModern ? 13.8 : 14.6, priority: 92, weight: 600, font: 'serif', color: 'rgba(59,54,41,.66)', halo: 'rgba(249,245,235,.8)', spacing: 1.4, isLabel: true, kind: 'region', role: 'region', feature: t._feature, node: null, polyIndex: -1, noCover: true });
+        });
+      }
+      // prefectures
+      if (layers.prefectures && zoom >= 1.6 && state.countyData && state.countyData.prefs) {
+        const isModern = state.countyKey === 'modern';
+        state.countyData.prefs.forEach(function (f) {
+          const anchor = f.xy || f.c; if (!anchor) return;
+          const jimi = jimiLevelForCell(f);
+          const hasPoly = !!(f._polysP && f._polysP.length);
+          addCand(cands, {
+            text: f.n, anchor: anchor, size: isModern ? 10.4 : 10.8,
+            priority: jimi ? 62 : 57, weight: jimi ? 600 : 500, font: 'ui',
+            color: jimi ? 'rgba(63,45,29,.82)' : 'rgba(47,56,48,.7)',
+            halo: jimi ? 'rgba(251,247,238,.84)' : 'rgba(249,245,235,.7)',
+            spacing: 0, isLabel: true, kind: 'pref', role: '', feature: f, node: null, polyIndex: -1, noCover: true, isPolyFeature: hasPoly
+          });
+        });
+      }
+      // counties
+      if (layers.counties && state.countyData && zoom >= (state.countyKey === 'modern' ? 2.55 : 2.75)) {
+        state.countyData.counties.forEach(function (f) {
+          const anchor = f.c || f.xy; if (!anchor) return;
+          const isPoint = !(f._polysP && f._polysP.length);
+          const sb = screenBBox(f); const sw = sb[2] - sb[0], sh = sb[3] - sb[1];
+          if (!isPoint && (sw < 12 || sh < 10)) return;
+          addCand(cands, { text: f.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'county', role: '', feature: f, node: null, polyIndex: -1, noCover: true, isPolyFeature: !isPoint, importance: f._area || 0, screenW: sw, screenH: sh });
+        });
+      }
+      // early county points
+      if (period.id === 'zhanguo' && state.year >= -403 && state.year < -221) {
+        const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
+        pts.forEach(function (p) {
+          addCand(cands, { text: p.n, anchor: p.xy, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint' });
+        });
+      }
     }
     // places (a phase may carry its own capitals, e.g. the pre-Qin phases)
     const places = (phase && phase.places) || (period && period.places) || [];
@@ -2826,17 +2900,29 @@
       addCand(cands, { text: s.n, anchor: s.xy, size: zoom > 3 ? 12 : 11, priority: 18, weight: 500, font: 'serif', color: 'rgba(49,82,91,.5)', halo: 'rgba(226,226,214,.35)', spacing: 3, isLabel: true, kind: 'sea' });
     });
 
-    // sort
+    // sort by priority; importance (polity/county polygon area) breaks ties.
+    cands.forEach(function (c, i) { c._order = i; });
     cands.sort(function (a, b) {
       if (b.priority !== a.priority) return b.priority - a.priority;
-      return (b.importance || 0) - (a.importance || 0);
+      const di = (b.importance || 0) - (a.importance || 0);
+      if (di) return di;
+      return a._order - b._order;
     });
 
-    // draw place markers first
+    // draw place markers first and register every visible point marker so text
+    // does not cover a neighbouring dot (which would read as an unlabelled dot).
+    const markerObstacles = [];
+    const markerR = zoom >= 6 ? 3.4 : zoom >= 3 ? 2.8 : 2.0;
+    function addMarkerObstacle(ax, ay) {
+      const q = project(ax, ay), sx = (q[0] - v.cx) * v.scale + w / 2, sy = h / 2 - (q[1] - v.cy) * v.scale;
+      if (sx < -12 || sx > w + 12 || sy < -12 || sy > h + 12) return;
+      markerObstacles.push({ x: sx, y: sy, r: markerR });
+    }
     if (places.length) {
       ctx.save();
       places.forEach(function (pl) {
         const q = project(pl.xy[0], pl.xy[1]); const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+        addMarkerObstacle(pl.xy[0], pl.xy[1]);
         if (x < -20 || x > w + 20 || y < -20 || y > h + 20) return;
         ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
         ctx.fillStyle = 'rgba(253,249,240,.95)'; ctx.strokeStyle = 'rgba(128,83,33,.9)'; ctx.lineWidth = 1.3;
@@ -2844,41 +2930,267 @@
       });
       ctx.restore();
     }
-    // early point markers
-    if (period.id === 'zhanguo' && state.year >= -403 && state.year < -221) { /* markers already drawn in drawEarlyPoints */ }
+    if (hierarchical) {
+      const fr = getHierView().frontier;
+      for (let i = 0; i < fr.length; i++) {
+        const n = fr[i];
+        if (!n || !n.point || !n.anchor) continue;
+        addMarkerObstacle(n.anchor[0], n.anchor[1]);
+      }
+    } else {
+      // in flat mode the candidate anchors themselves are the visible markers
+      for (let i = 0; i < cands.length; i++) {
+        const c = cands[i];
+        if (c.kind === 'pref' || c.kind === 'county' || c.kind === 'earlypoint') addMarkerObstacle(c.anchor[0], c.anchor[1]);
+      }
+    }
 
-    // collision & draw labels
-    const placed = [];
-    function overlaps(x0, y0, x1, y1) {
-      for (let i = 0; i < placed.length; i++) {
-        const p = placed[i];
+    const placedBoxes = [];
+    function overlapBox(x0, y0, x1, y1, skipOwn, owx, owy) {
+      for (let i = 0; i < placedBoxes.length; i++) {
+        const p = placedBoxes[i];
         if (x0 < p[2] && x1 > p[0] && y0 < p[3] && y1 > p[1]) return true;
+      }
+      for (let i = 0; i < markerObstacles.length; i++) {
+        const m = markerObstacles[i];
+        if (skipOwn && Math.abs(m.x - owx) <= 1.6 && Math.abs(m.y - owy) <= 1.6) continue;
+        if (x0 < m.x + m.r && x1 > m.x - m.r && y0 < m.y + m.r && y1 > m.y - m.r) return true;
       }
       return false;
     }
-    const fontStacks = {
-      serif: '"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif',
-      ui: '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif'
-    };
+
+    const fontStacks = labelFontStacks();
+    const edge = 3;
+    const cul = state.phase && state.phase.cul;
+    // context for locating a label inside a polygon's visible portion
+    function polyEntryForCandidate(c) {
+      if (c.polyIndex !== undefined && c.polyIndex >= 0) return { later: polyOrder.slice(c.polyIndex + 1), indexed: true };
+      return { later: [], indexed: false };
+    }
+    function visiblePolyAt(c, later, px, py) {
+      const wpt = worldAt(px, py);
+      if (!pointInPreparedLand(wpt)) return false;
+      if (!pointInFeatureProjected(c.feature, wpt)) return false;
+      const role = c.role || (c.feature && c.feature.r) || '';
+      if (role === 'neighbor' && cul && pointInFeatureProjected(cul, wpt)) return false;
+      for (let i = 0; i < later.length; i++) {
+        if (labelPolyCoversProjected(later[i], wpt, cul)) return false;
+      }
+      return true;
+    }
+    function polygonLabelSpot(c, later, bw, bh, boxAt) {
+      const minX = edge + bw / 2, maxX = w - edge - bw / 2, minY = edge + bh / 2, maxY = h - edge - bh / 2;
+      if (minX > maxX || minY > maxY) return null;
+      // A polygon wholly outside the viewport must not contribute a label.
+      const sbb = screenBBox(c.feature);
+      if (sbb[2] < 0 || sbb[0] > w || sbb[3] < 0 || sbb[1] > h) return null;
+      const q0 = project(c.anchor[0], c.anchor[1]);
+      const ax = (q0[0] - v.cx) * v.scale + w / 2, ay = h / 2 - (q0[1] - v.cy) * v.scale;
+      // Prefer the authored anchor while it is fully on-screen and still the
+      // top-most visible polygon at that point.
+      if (ax >= minX && ax <= maxX && ay >= minY && ay <= maxY) {
+        const b = boxAt(ax, ay);
+        if (!overlapBox(b[0], b[1], b[2], b[3], false) && visiblePolyAt(c, later, ax, ay)) {
+          return { x: ax, y: ay, ax: ax, ay: ay, centered: true };
+        }
+      }
+      // Sample a screen grid over the viewport, keep cells inside this polygon
+      // (and on land), then choose the cell farthest from the polygon border
+      // that is actually top-most and free of label collisions.
+      // Restrict the samples to the polygon's own screen bbox before clipping
+      // into the allowed label-centre range; off-screen sibling regions often
+      // leave only a narrow sliver in view.
+      const gx0 = Math.max(minX, sbb[0]), gx1 = Math.min(maxX, sbb[2]);
+      const gy0 = Math.max(minY, sbb[1]), gy1 = Math.min(maxY, sbb[3]);
+      if (gx0 > gx1 || gy0 > gy1) return null;
+      const spanX = gx1 - gx0, spanY = gy1 - gy0;
+﻿      // Two passes keep the common case cheap: an 11x11 coarse grid over the
+      // polygon's own screen bbox intersect the allowed label-centre range,
+      // then a finer 23x23 pass only when the coarse pass finds no free cell.
+      // The grid is ranked by clearance from the polygon border, then closeness
+      // to the viewport centre.  This replaces per-pixel inverse projection
+      // with projected-space point-in-polygon tests.
+      for (let pass = 0; pass < 2; pass++) {
+        const step = pass === 0 ? Math.max(8, Math.max(spanX, spanY) / 10) : Math.max(5, Math.max(spanX, spanY) / 22);
+        const cols = Math.max(1, Math.round(spanX / step) + 1), rows = Math.max(1, Math.round(spanY / step) + 1);
+        const sxStep = cols > 1 ? spanX / (cols - 1) : step, syStep = rows > 1 ? spanY / (rows - 1) : step;
+        const N = cols * rows;
+        const dist = new Float32Array(N);
+        let insideCount = 0;
+        for (let r = 0; r < rows; r++) {
+          const cy = rows === 1 ? (gy0 + gy1) / 2 : gy0 + r * syStep;
+          for (let q = 0; q < cols; q++) {
+            const cx = cols === 1 ? (gx0 + gx1) / 2 : gx0 + q * sxStep;
+            const idx = r * cols + q;
+            // The expensive Natural Earth land mask is checked only for the
+            // few ranked candidates below, not for every grid cell.
+            const wpt = worldAt(cx, cy);
+            if (pointInFeatureProjected(c.feature, wpt)) { dist[idx] = 1e9; insideCount++; }
+          }
+        }
+        if (!insideCount) continue;
+        // two-pass chamfer distance transform (pixel units)
+        const wH = sxStep, wV = syStep, wD = Math.hypot(sxStep, syStep);
+        for (let r = 0; r < rows; r++) {
+          for (let q = 0; q < cols; q++) {
+            const idx = r * cols + q;
+            if (!(dist[idx] > 0)) continue;
+            let d = dist[idx];
+            if (q > 0) d = Math.min(d, dist[idx - 1] + wH);
+            if (r > 0) {
+              d = Math.min(d, dist[idx - cols] + wV);
+              if (q > 0) d = Math.min(d, dist[idx - cols - 1] + wD);
+              if (q + 1 < cols) d = Math.min(d, dist[idx - cols + 1] + wD);
+            }
+            dist[idx] = d;
+          }
+        }
+        for (let r = rows - 1; r >= 0; r--) {
+          for (let q = cols - 1; q >= 0; q--) {
+            const idx = r * cols + q;
+            if (!(dist[idx] > 0)) continue;
+            let d = dist[idx];
+            if (q + 1 < cols) d = Math.min(d, dist[idx + 1] + wH);
+            if (r + 1 < rows) {
+              d = Math.min(d, dist[idx + cols] + wV);
+              if (q + 1 < cols) d = Math.min(d, dist[idx + cols + 1] + wD);
+              if (q > 0) d = Math.min(d, dist[idx + cols - 1] + wD);
+            }
+            dist[idx] = d;
+          }
+        }
+        const order = [], scores = new Float64Array(N);
+        const mcx = w / 2, mcy = h / 2;
+        for (let i = 0; i < N; i++) {
+          if (!(dist[i] > 0)) continue;
+          const q = i % cols, r = (i - q) / cols;
+          const cx = cols === 1 ? (gx0 + gx1) / 2 : gx0 + q * sxStep;
+          const cy = rows === 1 ? (gy0 + gy1) / 2 : gy0 + r * syStep;
+          const dd = dist[i] > 1e8 ? 100000 : dist[i];
+          scores[i] = dd * 1000 - Math.hypot(cx - mcx, cy - mcy);
+          order.push(i);
+        }
+        order.sort(function (a, b) { return scores[b] - scores[a]; });
+        for (let oi = 0; oi < order.length; oi++) {
+          const idx = order[oi];
+          const q = idx % cols, r = (idx - q) / cols;
+          const cx = cols === 1 ? (gx0 + gx1) / 2 : gx0 + q * sxStep;
+          const cy = rows === 1 ? (gy0 + gy1) / 2 : gy0 + r * syStep;
+          const b = boxAt(cx, cy);
+          if (overlapBox(b[0], b[1], b[2], b[3], false)) continue;
+          if (!visiblePolyAt(c, later, cx, cy)) continue;
+          return { x: cx, y: cy, ax: cx, ay: cy, centered: true, grid: true };
+        }
+      }
+      return null;
+    }
+    const chosen = [];
     ctx.save();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    const maxRing = Math.hypot(w, h) * 1.05;
+    const ringGaps = labelRingGaps(maxRing);
+    let forcedFallbacks = 0;
     for (let i = 0; i < cands.length; i++) {
       const c = cands[i];
-      const q = project(c.anchor[0], c.anchor[1]);
-      const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
-      if (x < -60 || x > w + 60 || y < -30 || y > h + 30) continue;
-      // avoid labels far off-screen partially; allow partially on-screen
-      ctx.font = c.weight + ' ' + c.size + 'px ' + fontStacks[c.font || 'ui'];
+      const optional = c.kind === 'river' || c.kind === 'sea';
+      const font = c.weight + ' ' + c.size + 'px ' + fontStacks[c.font || 'ui'];
+      ctx.font = font;
       if ('letterSpacing' in ctx) ctx.letterSpacing = (c.spacing || 0) + 'px';
       const tw = ctx.measureText(c.text).width + (c.spacing || 0) * Math.max(0, c.text.length - 1);
-      const padX = c.priority >= 90 ? 8 : 5, padY = c.priority >= 90 ? 5 : 3;
-      const bx0 = x - tw / 2 - padX, bx1 = x + tw / 2 + padX, by0 = y - c.size * 0.72 - padY, by1 = y + c.size * 0.72 + padY;
-      if (bx1 < 0 || bx0 > w || by1 < 0 || by0 > h) continue;
-      // county labels: don't let long text occupy much larger than its polygon footprint
       if (c.kind === 'county' && tw > (c.screenW || 0) * 1.6 && c.screenH < c.size * 1.4) continue;
-      if (overlaps(bx0, by0, bx1, by1)) continue;
-      placed.push([bx0, by0, bx1, by1]);
-      if (c.kind === 'region' || c.kind === 'pref' || c.kind === 'county' || c.kind === 'river' || c.kind === 'sea' || c.kind === 'earlypoint') {
+      const padX = c.priority >= 90 ? 5 : 2, padY = c.priority >= 90 ? 3 : 1.5;
+      const bw = tw + padX * 2, bh = c.size * 1.44 + padY * 2;
+      const minX = edge + bw / 2, maxX = w - edge - bw / 2, minY = edge + bh / 2, maxY = h - edge - bh / 2;
+      if (minX > maxX || minY > maxY) continue;
+      const boxAt = function (cx, cy) { return [cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2]; };
+      const fits = function (cx, cy) { return cx >= minX && cx <= maxX && cy >= minY && cy <= maxY; };
+      const polyFeature = c.feature && c.feature._polysP && c.feature._polysP.length && c.polyIndex !== -2;
+      // A polygon label is anchored inside its own painted area.  Point labels
+      // are anchored at the marker.  Some candidates (the flat-mode region
+      // labels) are rendered only as schematic text and keep their authored
+      // anchor instead.
+          let place = null;
+      if (polyFeature) {
+        const pi = polyEntryForCandidate(c);
+        if (pi.indexed || c.noCover) {
+          place = polygonLabelSpot(c, pi.later, bw, bh, boxAt);
+        }
+      }
+      // Polygon labels never float outside their own visible area.  If the
+      // authored anchor is covered/off-screen and no interior spot is free, the
+      // label is simply not drawn rather than dumped at the viewport centre.
+      if (!place && polyFeature) continue;
+      const q = project(c.anchor[0], c.anchor[1]);
+      const ax = (q[0] - v.cx) * v.scale + w / 2, ay = h / 2 - (q[1] - v.cy) * v.scale;
+      if (!place) {
+        // Point / text-only labels: centred first, then an increasingly wide
+        // search among eight directions around the marker.  Off-screen anchors
+        // cannot pull a label in from far outside the view.
+        if (!polyFeature && (ax < -80 || ax > w + 80 || ay < -60 || ay > h + 60)) continue;
+        let axx = ax, ayy = ay;
+        let ownAllowed = true;
+        if (polyFeature) {
+          if (ax < -80 || ax > w + 80 || ay < -60 || ay > h + 60) { axx = w / 2; ayy = h / 2; }
+          ownAllowed = false;
+        }
+        const ownSx = ownAllowed ? axx : null, ownSy = ownAllowed ? ayy : null;
+        // centred slot
+        if (fits(axx, ayy)) {
+          const b = boxAt(axx, ayy);
+          if (!overlapBox(b[0], b[1], b[2], b[3], true, ownSx, ownSy)) {
+            place = { x: axx, y: ayy, ax: axx, ay: ayy, centered: true, gap: 0 };
+          }
+        }
+        if (!place && !optional) {
+          for (let gi = 0; gi < ringGaps.length && !place; gi++) {
+            const gap = ringGaps[gi];
+            for (let di = 0; di < LABEL_RING_DIRS.length; di++) {
+              const dx = LABEL_RING_DIRS[di][0], dy = LABEL_RING_DIRS[di][1];
+              // Distance from the marker to the rectangle edge along this ray;
+              // 16 directions let dense clusters use the space between anchors
+              // instead of only the eight compass points.
+              const sup = Math.abs(dx) * bw / 2 + Math.abs(dy) * bh / 2;
+              const cx = axx + dx * (gap + sup), cy = ayy + dy * (gap + sup);
+              if (!fits(cx, cy)) continue;
+              const b = boxAt(cx, cy);
+              if (overlapBox(b[0], b[1], b[2], b[3], true, ownSx, ownSy)) continue;
+              place = { x: cx, y: cy, ax: axx, ay: ayy, centered: false, gap: gap };
+              break;
+            }
+          }
+        }
+        if (!place) {
+          if (optional) continue;
+          // Last resort: keep the label (never leave a visible unit nameless)
+          // by placing it as close as the viewport allows, even if it overlaps.
+          const clx = Math.max(minX, Math.min(maxX, axx)), cly = Math.max(minY, Math.min(maxY, ayy));
+          place = { x: clx, y: cly, ax: axx, ay: ayy, centered: false, gap: 0, forced: true };
+          forcedFallbacks++;
+        }
+      }
+      const b = boxAt(place.x, place.y);
+      placedBoxes.push(b);
+      const needsLeader = !place.centered && (c.kind === 'pref' || c.kind === 'county' || c.kind === 'parcel' || c.kind === 'earlypoint' || c.kind === 'place');
+      chosen.push({ c: c, x: place.x, y: place.y, ax: place.ax, ay: place.ay, tw: tw, bw: bw, bh: bh, font: font, leader: needsLeader, forced: !!place.forced, gap: place.gap || 0 });
+    }
+    // leaders first (under every text halo)
+    for (let i = 0; i < chosen.length; i++) {
+      const p = chosen[i];
+      if (!p.leader) continue;
+      const x = p.x, y = p.y, tx = p.tw / 2, ty = p.c.size * 0.72;
+      const ex = Math.max(x - tx, Math.min(x + tx, p.ax));
+      const ey = Math.max(y - ty, Math.min(y + ty, p.ay));
+      ctx.beginPath(); ctx.moveTo(p.ax, p.ay); ctx.lineTo(ex, ey);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(250,246,237,.55)'; ctx.lineWidth = 2.2; ctx.stroke();
+      ctx.strokeStyle = 'rgba(74,58,38,.58)'; ctx.lineWidth = 0.85; ctx.stroke();
+    }
+    // text
+    for (let i = 0; i < chosen.length; i++) {
+      const p = chosen[i], c = p.c, x = p.x, y = p.y;
+      ctx.font = p.font;
+      if ('letterSpacing' in ctx) ctx.letterSpacing = (c.spacing || 0) + 'px';
+      if (c.kind === 'region' || c.kind === 'pref' || c.kind === 'county' || c.kind === 'parcel' || c.kind === 'river' || c.kind === 'sea' || c.kind === 'earlypoint') {
         ctx.strokeStyle = c.halo; ctx.lineWidth = c.priority >= 90 ? 3.2 : 2.6; ctx.strokeText(c.text, x, y);
       } else if (c.kind === 'place') {
         ctx.strokeStyle = c.halo; ctx.lineWidth = 3; ctx.strokeText(c.text, x, y + 1);
@@ -2889,7 +3201,9 @@
     }
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
     ctx.restore();
+    state._labelLayout = { placed: chosen.length, forced: forcedFallbacks, total: cands.length };
   }
+
 
   function updateScaleBar() {
     if (!dom.mapScale) return;

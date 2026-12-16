@@ -1,0 +1,101 @@
+/*
+ * Browser smoke test for the label layout.
+ * Run through tools/cdp_run.js, e.g.:
+ *   node tools/cdp_run.js . tools/label_smoke.js .build/label-smoke.png 9000 1440,900
+ *
+ * Rules under test:
+ *   - every visible pref/county dot in a densely drilled county cluster still
+ *     gets its own drawn name (no silent label dropping);
+ *   - label boxes never get clipped by the canvas edge and never overlap;
+ *   - a neighbour whose authored anchor is far outside the view (突厥 while
+ *     examining Bohai) is labelled inside its own visible polygon, so hovering
+ *     there and reading the toponym agree.
+ */
+(async function () {
+  const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  await sleep(1200);
+  const A = window.__atlas;
+  if (!A) throw new Error('window.__atlas is not available');
+  const checks = [];
+  function check(ok, label) { checks.push((ok ? 'PASS ' : 'FAIL ') + label); if (!ok) throw new Error('FAIL: ' + label); }
+
+  const proc = CanvasRenderingContext2D.prototype;
+  const origFill = proc.fillText;
+  function captureLabels() {
+    const recs = [];
+    proc.fillText = function (text, x, y) {
+      if (this.canvas && this.canvas.id === 'mapCanvas') {
+        const m = this.measureText(String(text));
+        const fm = /([0-9.]+)px/.exec(this.font || '');
+        recs.push({ t: String(text), x: x, y: y, w: m.width, size: fm ? Number(fm[1]) : 10 });
+      }
+      return origFill.apply(this, arguments);
+    };
+    try { A.draw(); } finally { proc.fillText = origFill; }
+    return recs;
+  }
+  function setViewAt(lon, lat, zoomFactor) {
+    const w = A.state.w, h = A.state.h, v = A.state.view;
+    const s = A.screenOfLonLat(lon, lat);
+    const qx = v.cx + (s[0] - w / 2) / v.scale, qy = v.cy - (s[1] - h / 2) / v.scale;
+    A.state.view = { cx: qx, cy: qy, scale: A.state.refScale * zoomFactor };
+    A.state.autoView = false; A.state.fitTarget = null;
+    A.requestDraw();
+  }
+  function assertAllFit(recs, tag) {
+    const w = A.state.w, h = A.state.h, eps = 0.75;
+    let clipped = 0, overlapping = 0;
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i];
+      if (r.x - r.w / 2 < -eps || r.x + r.w / 2 > w + eps || r.y - r.size * 0.72 < -eps || r.y + r.size * 0.72 > h + eps) clipped++;
+      for (let j = i + 1; j < recs.length; j++) {
+        const b = recs[j];
+        if (r.x - r.w / 2 < b.x + b.w / 2 - 0.5 && r.x + r.w / 2 > b.x - b.w / 2 + 0.5 &&
+            r.y - r.size * 0.72 < b.y + b.size * 0.72 - 0.5 && r.y + r.size * 0.72 > b.y - b.size * 0.72 + 0.5) overlapping++;
+      }
+    }
+    check(clipped === 0, tag + ': all drawn label boxes stay inside the map canvas (' + clipped + ' clipped)');
+    check(overlapping === 0, tag + ': drawn label boxes do not overlap each other (' + overlapping + ' overlaps)');
+  }
+
+  /* 1. 742: Tang → 关内道 → zoom into the dense Guanzhong county cluster. */
+  await A.setYear(742); await sleep(500);
+  const tang = A.state.hierarchy.roots.filter(function (n) { return n.n === '唐'; })[0];
+  check(!!tang, '742 hierarchy has the Tang root');
+  A.expandNode(tang); await sleep(900);
+  const guan = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'region' && n.n === '关内道'; })[0];
+  check(!!guan, '742 Tang has the 关内道 region node');
+  A.expandNode(guan); await sleep(900);
+  setViewAt(107.9, 35.1, 7.0); await sleep(200);
+  const recs1 = captureLabels();
+  const w1 = A.state.w, h1 = A.state.h;
+  const expected = {};
+  let expectedTotal = 0;
+  A.frontier().forEach(function (n) {
+    if (n.kind !== 'pref' && n.kind !== 'county') return;
+    if (!n.anchor) return;
+    const s = A.screenOfLonLat(n.anchor[0], n.anchor[1]);
+    if (s[0] < 2 || s[0] > w1 - 2 || s[1] < 2 || s[1] > h1 - 2) return;
+    expected[n.n] = (expected[n.n] || 0) + 1; expectedTotal++;
+  });
+  check(expectedTotal >= 60, 'Guanzhong view contains a dense cluster of pref/county dots (' + expectedTotal + ')');
+  const drawn = {};
+  recs1.forEach(function (r) { drawn[r.t] = (drawn[r.t] || 0) + 1; });
+  const missing = Object.keys(expected).filter(function (k) { return (drawn[k] || 0) < expected[k]; });
+  check(missing.length === 0, 'every visible Guanzhong pref/county dot has a drawn label' + (missing.length ? ': missing ' + missing.join('、') : ''));
+  check(A.state._labelLayout && A.state._labelLayout.forced === 0, 'dense cluster labels were placed without forced overlaps');
+  assertAllFit(recs1, 'Guanzhong');
+
+  /* 2. 742: neighbour 突厥 is zoomed past its authored anchor near Bohai. */
+  await A.setYear(742); await sleep(900);
+  setViewAt(120.8, 40.8, 3.03); await sleep(250);
+  const recs2 = captureLabels();
+  const tu = recs2.filter(function (r) { return r.t === '突厥'; });
+  check(tu.length === 1, 'the visible 突厥 territory contributes exactly one label');
+  const tuHit = A.hitTest(tu[0].x, tu[0].y);
+  check(!!tuHit && tuHit.kind === 'polity' && tuHit.feature && tuHit.feature.n === '突厥', '突厥 label sits inside its own visible, clickable territory near Bohai');
+  check(recs2.some(function (r) { return r.t === '渤海' && A.hitTest(r.x, r.y) && A.hitTest(r.x, r.y).feature && A.hitTest(r.x, r.y).feature.n === '渤海'; }), '渤海 label sits inside 渤海 territory');
+  assertAllFit(recs2, 'Bohai');
+
+  return { ok: true, checks: checks, guanzhongExpected: expectedTotal, guanzhongDrawn: recs1.length };
+})()

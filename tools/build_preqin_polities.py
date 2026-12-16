@@ -204,7 +204,11 @@ jin_mid = jin_core(112.8, 37.0, 3.6, 2.7, 43, True)
 jin_late = jin_core(113.2, 37.1, 4.0, 3.0, 44, True)
 qin_wz_early = unary_union([qin0, hexi])
 qin_spring = unary_union([qin0, hexi])
-qin_spring_early = qin_wz
+# Spring-and-Autumn Qin must not shrink back to its early Western Zhou size.
+# With the 0.44 scale inherited from qin_wz, Qin's capital Pingyang (107.3E)
+# fell outside the state; the late Western Zhou scale (0.50) includes it and
+# gives the early Spring-and-Autumn phase the same core as late Western Zhou.
+qin_spring_early = qin_wz_late
 
 qi_early = clean(qi0.intersection(blob(119.5, 37.0, 2.6, 1.6, 45, n=16)), 0.03, 0.02)
 qi_mid = clean(qi0.intersection(blob(119.7, 37.0, 3.0, 1.8, 46, n=16)), 0.03, 0.02)
@@ -572,14 +576,24 @@ zg_early_phase = make_phase(
 
 # Reuse the post-403 phases from the source, but add a per-phase capital list
 # so early phases do not anachronistically label Xianyang / Handan / Daliang.
+# All phase years in this dataset are negative (BCE), so every interval bound
+# must use the same negative coordinate system.  Mixing positive BCE labels
+# (384, 351, ...) into these tuples made every phase match the *first* capital
+# in each list: Warring States maps therefore kept showing Yong instead of
+# Xianyang, Ying instead of Chen/Shouchun, Jinyang instead of Handan, Anyi
+# instead of Daliang and Yangdi instead of Xinzheng through 221 BCE.
 ZG_CAP_BY_ERA = {
-    "秦": [(-9999, 384, "雍", 107.40, 34.52), (-383, 351, "栎阳", 109.30, 34.55), (-350, 9999, "咸阳", 108.71, 34.33)],
-    "楚": [(-9999, 278, "郢", 112.18, 30.35), (-277, 242, "陈", 114.88, 33.73), (-241, 9999, "寿春", 116.78, 32.57)],
+    "秦": [(-9999, -384, "雍", 107.40, 34.52), (-383, -351, "栎阳", 109.30, 34.55), (-350, 9999, "咸阳", 108.71, 34.33)],
+    "楚": [(-9999, -278, "郢", 112.18, 30.35), (-277, -242, "陈", 114.88, 33.73), (-241, 9999, "寿春", 116.78, 32.57)],
     "齐": [(-9999, 9999, "临淄", 118.35, 36.82)],
-    "燕": [(-9999, 9999, "蓟", 116.35, 39.90)],
-    "赵": [(-9999, 386, "晋阳", 112.55, 37.87), (-385, 9999, "邯郸", 114.49, 36.61)],
-    "魏": [(-9999, 361, "安邑", 111.20, 35.10), (-360, 9999, "大梁", 114.35, 34.79)],
-    "韩": [(-9999, 375, "阳翟", 113.47, 34.15), (-374, 9999, "新郑", 113.74, 34.40)],
+    # Ji fell to Qin in 226 BCE; the rump Yan court withdrew to Liaodong,
+    # where the last phases still draw a Yan polity with no Ji inside its
+    # borders.  Keep the capital marker on the rump state (Xiangping) rather
+    # than three degrees west, inside Qin.
+    "燕": [(-9999, -226, "蓟", 116.35, 39.90), (-225, 9999, "襄平", 123.17, 41.27)],
+    "赵": [(-9999, -386, "晋阳", 112.55, 37.87), (-385, 9999, "邯郸", 114.49, 36.61)],
+    "魏": [(-9999, -361, "安邑", 111.20, 35.10), (-360, 9999, "大梁", 114.35, 34.79)],
+    "韩": [(-9999, -375, "阳翟", 113.47, 34.15), (-374, 9999, "新郑", 113.74, 34.40)],
     "郑": [(-9999, 9999, "新郑", 113.74, 34.40)],
     "周": [(-9999, 9999, "洛邑", 112.45, 34.62)],
     "宋": [(-9999, 9999, "商丘", 115.65, 34.42)],
