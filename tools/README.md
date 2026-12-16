@@ -27,7 +27,7 @@
 │  └─ 1911_prefs_clean.geojson         mapshaper 清理后的 392 个府州地块
 ├─ chgis/                         （旧版构建脚本使用，当前版本可选）
 ├─ hbm/                           Historical Basemaps 的 world_bc1000/bc500/2010.geojson
-├─ ne/                            Natural Earth 1:50m land / rivers / lakes
+├─ ne/                            Natural Earth 1:50m land / rivers / lakes / admin_0_countries（洲别掩膜）
 ├─ modern/
 │  ├─ County_Level/*.geojson、Provinces/*.geojson   （tsycstang/china_geojson）
 │  └─ twCounty2010.geo.json                         （LuLuSaBee/TW-County-GeoJson）
@@ -93,12 +93,13 @@ py tools/build_culture.py .
 | `validate_admin_data.py` | 已生成的 `annual.js` 与 `parcels-1911.js` | 控制台校验报告；失败时非零退出 |
 | `build_modern.py` | DataV `County_Level`、`Provinces`，台湾 2010 县市 | `data/counties/modern.js` |
 | `patch_modern.js` | `data/counties/modern.js` | 清除直辖市内部的「北京城区」等中间层，重新写出现代文件 |
-| `build_geo.py` | Natural Earth land/rivers/lakes | `data/geo.js` |
+| `build_geo.py` | Natural Earth 1:50m `land`、`rivers_lake_centerlines`、`lakes`、`admin_0_countries` | `data/geo.js`：只含欧洲与亚洲的陆地/湖泊/河流（按洲别裁剪，苏伊士补入亚洲西奈，楚科奇经度展开至 180°—191°E），并带欧亚分界折线 `divide` |
+| `geo_smoke.js` | 浏览器中的 `data/geo.js`、`window.__atlas` | 校验底图仅含欧亚、无矩形切边、无跨洲线段、图例与「欧亚全图」按钮可用；失败抛出错误 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
 每次改动验证通过后，用 `py tools/sync_github.py -m "说明"` 同步到 GitHub `JerryGriffin/huaxia-atlas` 的 `main` 分支；它比较 Git blob SHA，只上传变化文件，不需要本机安装 git。删除远程文件必须显式传 `--delete PATH`（例如 `docs/preview-modern.png`），避免误删本地副本中没有的远程文件。详见项目根目录 `AGENTS.md`。
 
-`data/config.js`、`data/rulers-*.js`、`assets/js/app.js` 与 `index.html` 为手工维护文件，不由上述脚本生成。`data/config.js` 的 `year.max` 当前暂设为 `1911`：`export_culture_inputs.js` / `build_culture.py` 仍为全部 22 个时期生成数据，`app.js` 在启动时按 `year.max` 过滤活动时期；把 `year.max` 改回 `2026` 即可恢复民国、当代的界面、搜索与时间轴（数据无需重建）。
+`data/config.js`、`data/colors.js`、`data/rulers-*.js`、`assets/js/app.js` 与 `index.html` 为手工维护文件，不由上述脚本生成。`data/config.js` 的 `year.max` 当前暂设为 `1911`：`export_culture_inputs.js` / `build_culture.py` 仍为全部 22 个时期生成数据，`app.js` 在启动时按 `year.max` 过滤活动时期；把 `year.max` 改回 `2026` 即可恢复民国、当代的界面、搜索与时间轴（数据无需重建）。
 
 ## 数据契约（逐年历史县治与地块层）
 
@@ -165,9 +166,11 @@ node tools/cdp_run.js . .build/your_probe.js .build/out.png 6000 1440,900
 ```powershell
 node tools/cdp_run.js . tools/annual_smoke.js .build/smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 8000 1440,900
+node tools/cdp_run.js . tools/style_smoke.js .build/style-smoke.png 8000 1440,900
+node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 8000 1440,900
 ```
 
-`docs/` 下的四张截图即用此工具从实际页面生成。任何构建工具都无法替代浏览器人工验收；发布前请用真实鼠标与触摸设备完整走一遍交互。
+`docs/` 下的截图即用此工具从实际页面生成。任何构建工具都无法替代浏览器人工验收；发布前请用真实鼠标与触摸设备完整走一遍交互。
 
 ## 许可提醒
 

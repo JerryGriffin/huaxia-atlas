@@ -183,10 +183,6 @@
     const lv = COLOR_LEVELS[level];
     return lv && typeof lv.lighten === 'number' ? lv.lighten : 0.4;
   }
-  function levelLabel(level) {
-    const lv = COLOR_LEVELS[level];
-    return lv ? lv.label : '';
-  }
   function rulerCardColor(reg) {
     const ids = COLOR.rulerIdentity || {};
     const token = reg && (ids[reg.id] || (reg.name && ids[reg.name]));
@@ -210,9 +206,7 @@
         f._jimi = true;
       } else {
         f._colorToken = colorToken(period.id, f.n);
-        f._baseColor = role === 'main'
-          ? mainBase
-          : colorForToken(f._colorToken, f.t || fallbackColor(f.n || ''));
+        f._baseColor = colorForToken(f._colorToken, f.t || fallbackColor(f.n || ''));
         f._controlLevel = 'direct';
         f._fillColor = f._baseColor;
         f._jimi = false;
@@ -781,8 +775,10 @@
     const period = state.period;
     const prc = period.id === 'prc';
     const mainColor = (state.phase && state.phase._mainColor) || period.tint;
-    if (dom.legendRegimeSwatch) dom.legendRegimeSwatch.style.background = mainColor;
-    if (dom.legendJimiSwatch) dom.legendJimiSwatch.style.background = lightenRegimeColor(mainColor, 0.48);
+    const primaryRegime = state.primary && state.primary.regime;
+    const legendColor = primaryRegime ? rulerCardColor(primaryRegime) : mainColor;
+    if (dom.legendRegimeSwatch) dom.legendRegimeSwatch.style.background = legendColor;
+    if (dom.legendJimiSwatch) dom.legendJimiSwatch.style.background = lightenRegimeColor(legendColor, 0.48);
     const hasCountyCells = !!(state.layers.counties && state.countyData && state.countyData.bounds && state.countyData.bounds.length);
     const countyTitle = '县级政区';
     if (dom.countyLayerTitle) dom.countyLayerTitle.textContent = countyTitle;
@@ -1606,7 +1602,13 @@
     // stop at the same outer border instead of crossing it or running out to
     // sea.  A solid inner stroke also avoids dashed edges accumulating where
     // two regions share the same boundary.
-    if (phase && phase.rg && phase.rg.length && period.id !== 'prc') {
+    // These schematic region lines are only drawn when no CHGIS cell layer is
+    // on screen.  With cells visible, their independently simplified borders
+    // would cross the real prefecture/county polygon edges (the "boundaries do
+    // not coincide" artefact); the province labels stay, and the cell mosaic
+    // supplies the actual internal boundaries.
+    const cellLayerOn = !!(state.countyData && (layers.counties || layers.prefectures));
+    if (phase && phase.rg && phase.rg.length && period.id !== 'prc' && !cellLayerOn) {
       ctx.save();
       if (phase.cul) clipToFeature(ctx, phase.cul);
       ctx.beginPath();
@@ -1616,8 +1618,20 @@
       ctx.restore();
     }
 
-    // Single, smooth outer boundary of the cultural sphere.  Drawn after the
-    // region network so the sphere edge stays visually clean and coincident.
+    ctx.restore();
+
+    // Europe–Asia continental divide.  It crosses both land and the Caspian /
+    // Black Sea, so it is drawn outside the land clip.  A pale under-stroke
+    // keeps the dashed line readable over dark polity fills.
+    drawContinentalDivide(ctx, zoom);
+
+    // county / prefecture cells and boundaries.  Cell polygons are clipped
+    // to land + the active cultural sphere inside drawCounties, while county
+    // seats stay unclipped.  The sphere outline is drawn afterwards so cell
+    // fills and borders can never cover or double it.
+    if (state.countyData && (layers.counties || layers.prefectures)) drawCounties(ctx, zoom, layers, period);
+    if (state.period && state.period.id === 'zhanguo' && state.year >= -403 && state.year < -221) drawEarlyPoints(ctx, zoom);
+
     if (cfeat.length) {
       ctx.save();
       ctx.globalAlpha = 0.28; ctx.strokeStyle = 'rgba(255,250,236,.92)'; ctx.lineWidth = 3.2; ctx.setLineDash([]);
@@ -1630,17 +1644,6 @@
       ctx.stroke();
       ctx.restore();
     }
-
-    ctx.restore();
-
-    // Europe–Asia continental divide.  It crosses both land and the Caspian /
-    // Black Sea, so it is drawn outside the land clip.  A pale under-stroke
-    // keeps the dashed line readable over dark polity fills.
-    drawContinentalDivide(ctx, zoom);
-
-    // county / prefecture cells and boundaries
-    if (state.countyData && (layers.counties || layers.prefectures)) drawCounties(ctx, zoom, layers, period);
-    if (state.period && state.period.id === 'zhanguo' && state.year >= -403 && state.year < -221) drawEarlyPoints(ctx, zoom);
 
     // highlight selected & hovered county
     drawHighlights(ctx);
@@ -1686,11 +1689,21 @@
       if (role === 'neighbor' && !layers.neighbors) continue;
       if (!visibleFeature(f, 110)) continue;
       const paint = polityPaint(f, period);
+      // External neighbours are painted only outside the cultural sphere, so
+      // their fill/border can never tint or double the common outer boundary.
+      const outsideCulture = role === 'neighbor' && phase.cul;
+      if (outsideCulture) {
+        ctx.save();
+        ctx.beginPath(); pathForFeature(ctx, phase.cul);
+        ctx.rect(-10000, -10000, w + 20000, h + 20000);
+        ctx.clip('evenodd');
+      }
       fillFeature(ctx, f, paint.fill, paint.alpha);
       ctx.beginPath(); pathForFeature(ctx, f);
       ctx.globalAlpha = 1; ctx.strokeStyle = paint.stroke; ctx.lineWidth = paint.lw;
       ctx.setLineDash(paint.dash || []);
       ctx.stroke(); ctx.setLineDash([]);
+      if (outsideCulture) ctx.restore();
     }
   }
 
@@ -1853,6 +1866,15 @@
     return null;
   }
 
+  function clipCellPolygons(ctx) {
+    // Every cell polygon shares the same territory mask as the polity fill:
+    // Natural Earth land plus the active cultural sphere.  Seat dots are drawn
+    // later, outside this clip, so genuine county seats are never hidden.
+    const cul = state.phase && state.phase.cul;
+    if (cul) clipToFeature(ctx, cul);
+    else clipToLand(ctx);
+  }
+
   function drawCounties(ctx, zoom, layers, period) {
     const cd = state.countyData, v = state.view, w = state.w, h = state.h;
     const modern = state.countyKey === 'modern';
@@ -1863,6 +1885,8 @@
 
     if (modern) {
       // Modern subdivisions are a real, current administrative layer.
+      ctx.save();
+      clipCellPolygons(ctx);
       if (showCounties) {
         ctx.beginPath();
         for (let i = 0; i < cd.counties.length; i++) {
@@ -1890,8 +1914,16 @@
         ctx.strokeStyle = 'rgba(38,47,40,.5)'; ctx.lineWidth = zoom > 3.2 ? 1.55 : 1.1; ctx.lineJoin = 'round'; ctx.stroke();
         ctx.restore();
       }
+      ctx.restore();
       return;
     }
+
+    // All historical cell polygons (prefecture fills/strokes and 1911 county
+    // parcels) stay inside the territory mask.  The save is closed before
+    // step 4 so county seats remain visible even just outside a simplified
+    // cultural outline.
+    ctx.save();
+    clipCellPolygons(ctx);
 
     // 1. Prefecture cells, under the finer county cells.  They are filled only
     //    when the layer is on; lines are handled in step 3.
@@ -1961,6 +1993,7 @@
         ctx.restore();
       }
     }
+    ctx.restore();
 
     // 4. County seats (real CHGIS point records).
     if (showCounties) {
@@ -2000,7 +2033,7 @@
 
   function drawHighlights(ctx) {
     const v = state.view, w = state.w, h = state.h;
-    function outline(f, fill, stroke, width) {
+    function outline(f, fill, stroke, width, clipCul) {
       if (!f) return;
       if (!f._polysP || !f._polysP.length) {
         if (!f.xy) return;
@@ -2011,7 +2044,9 @@
         ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.stroke(); ctx.restore();
         return;
       }
-      ctx.save(); ctx.beginPath(); pathForFeature(ctx, f);
+      ctx.save();
+      if (clipCul && state.phase && state.phase.cul) clipToFeature(ctx, state.phase.cul);
+      ctx.beginPath(); pathForFeature(ctx, f);
       if (fill) { ctx.fillStyle = fill; ctx.fill('evenodd'); }
       ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
     }
@@ -2019,26 +2054,26 @@
     if (state.selected) {
       if (state.selected.kind === 'county' && state.selected.layer === 'county') {
         if (state.selected.parcel) {
-          outline(state.selected.parcel, rgba(tint, 0.20), 'rgba(251,243,226,.98)', 3.0);
-          outline(state.selected.parcel, null, rgba(tint, 0.95), 1.8);
-          outline(state.selected.feature, null, 'rgba(253,247,234,.95)', 2.2);
+          outline(state.selected.parcel, rgba(tint, 0.20), 'rgba(251,243,226,.98)', 3.0, true);
+          outline(state.selected.parcel, null, rgba(tint, 0.95), 1.8, true);
+          outline(state.selected.feature, null, 'rgba(253,247,234,.95)', 2.2, true);
         } else {
-          outline(state.selected.feature, rgba(tint, 0.22), 'rgba(251,243,226,.96)', 3.2);
-          outline(state.selected.feature, null, rgba(tint, 0.95), 1.8);
+          outline(state.selected.feature, rgba(tint, 0.22), 'rgba(251,243,226,.96)', 3.2, true);
+          outline(state.selected.feature, null, rgba(tint, 0.95), 1.8, true);
         }
       } else if (state.selected.kind === 'pref' || state.selected.kind === 'parcel') {
-        outline(state.selected.feature, rgba(tint, 0.16), 'rgba(251,243,226,.96)', 2.8);
-        outline(state.selected.feature, null, rgba(tint, 0.92), 1.6);
+        outline(state.selected.feature, rgba(tint, 0.16), 'rgba(251,243,226,.96)', 2.8, true);
+        outline(state.selected.feature, null, rgba(tint, 0.92), 1.6, true);
       }
     }
     if (state.hover) {
       if (state.hover.kind === 'county' && state.hover.layer === 'county') {
-        if (state.hover.parcel) outline(state.hover.parcel, rgba(tint, 0.10), 'rgba(253,247,234,.92)', 2.2);
-        else outline(state.hover.feature, rgba(tint, 0.13), 'rgba(253,247,234,.95)', 2.8);
+        if (state.hover.parcel) outline(state.hover.parcel, rgba(tint, 0.10), 'rgba(253,247,234,.92)', 2.2, true);
+        else outline(state.hover.feature, rgba(tint, 0.13), 'rgba(253,247,234,.95)', 2.8, true);
       }
-      else if (state.hover.kind === 'pref' || state.hover.kind === 'parcel') outline(state.hover.feature, rgba(tint, 0.11), 'rgba(253,247,234,.92)', 2.0);
+      else if (state.hover.kind === 'pref' || state.hover.kind === 'parcel') outline(state.hover.feature, rgba(tint, 0.11), 'rgba(253,247,234,.92)', 2.0, true);
       else if (state.hover.kind === 'county') outline(state.hover.feature, null, 'rgba(253,247,234,.9)', 2.3);
-      else if (state.hover.kind === 'region') outline(state.hover.feature, rgba(184,134,43,.07), 'rgba(184,134,43,.6)', 1.4);
+      else if (state.hover.kind === 'region') outline(state.hover.feature, rgba(184,134,43,.07), 'rgba(184,134,43,.6)', 1.4, true);
       else if (state.hover.kind === 'polity') outline(state.hover.feature, null, 'rgba(250,245,232,.55)', 1.5);
     }
   }
@@ -2310,7 +2345,7 @@
       const f = hit.feature;
       const jimi = jimiLevelForCell(f);
       return '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '府州') + '</i>' +
-        (jimi ? '<span>羁縻 · ' + escapeHtml(levelLabel(jimi)) + '</span>' : '<span>府州地块</span>');
+        (jimi ? '<span>羁縻 · ' + escapeHtml(f.k || '土司') + '</span>' : '<span>府州地块</span>');
     }
     if (hit.kind === 'parcel') {
       const f = hit.feature;
@@ -2319,8 +2354,7 @@
     if (hit.kind === 'region') return '<b>' + escapeHtml(hit.feature.n) + '</b><i>' + escapeHtml(hit.feature.k || '高级政区') + '</i><span>高级政区</span>';
     if (hit.kind === 'polity') {
       const pol = hit.feature;
-      const control = pol.r === 'protectorate' ? ' · ' + levelLabel(pol._controlLevel) : '';
-      return '<b>' + escapeHtml(pol.n) + '</b><i>' + escapeHtml(pol.k || ROLE_LABELS[pol.r] || '政权') + control + '</i>';
+      return '<b>' + escapeHtml(pol.n) + '</b><i>' + escapeHtml(pol.k || ROLE_LABELS[pol.r] || '政权') + '</i>';
     }
     if (hit.kind === 'early') return '<b>' + escapeHtml(hit.point.n) + '</b><i>' + escapeHtml(hit.point.k || '县邑') + '</i>' + (hit.point.loc ? '<span class="loc">' + escapeHtml(hit.point.loc) + '</span>' : '');
     return '';

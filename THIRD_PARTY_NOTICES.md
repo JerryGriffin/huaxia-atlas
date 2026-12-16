@@ -62,9 +62,9 @@
 
 ## 6. Natural Earth
 
-- **来源**：Natural Earth，<https://www.naturalearthdata.com/>，1:50m `land`、`rivers_lake_centerlines`、`lakes`。
+- **来源**：Natural Earth，<https://www.naturalearthdata.com/>，1:50m `land`、`rivers_lake_centerlines`、`lakes`、`admin_0_countries`。
 - **授权**：Public Domain（公有领域）。
-- **处理**：裁剪至东亚及周边范围并简化，生成 `data/geo.js`。河流、湖泊为现代水系，仅作方位参照。
+- **处理**：按 `admin_0_countries` 的洲别字段只保留欧洲与亚洲陆地（补入亚洲的西奈半岛），经简化后生成 `data/geo.js`；不再按经纬度矩形裁剪。楚科奇一带经度展开至 180°—191°E。河流、湖泊为现代水系，仅作方位参照。
 
 ## 7. 年表与文字资料
 

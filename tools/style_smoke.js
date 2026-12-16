@@ -59,6 +59,13 @@
   check(anfu && anfu.jimi && anfu.level === 'loose', 'Ming anfu office is a loose-control jimi cell');
   const zhangguan = A.colorInfoForPref('干崖长官司');
   check(zhangguan && zhangguan.jimi && zhangguan.level === 'loose', 'Ming zhangguan office is a loose-control jimi cell');
+  ['者乐甸司', '马龙他郎甸司', '大侯司', '孟琏司', '上林长官司', '安隆长官司'].forEach(function (n) {
+    const info = A.colorInfoForPref(n);
+    check(info && info.jimi && info.level === 'loose' && info.base === C.regimes.ming,
+      n + ' (zhangguan office) is a loose-control Ming jimi cell');
+  });
+  const lujiang = A.colorInfoForPref('潞江安抚司');
+  check(lujiang && lujiang.jimi && lujiang.level === 'loose', 'Lujiang anfu office is a loose-control jimi cell');
   const chengdu = A.colorInfoForPref('成都府');
   check(chengdu && !chengdu.jimi && chengdu.base === C.regimes.ming, 'ordinary Ming prefecture stays in the Ming colour family');
   const swatch = document.getElementById('legendRegimeSwatch');
@@ -90,6 +97,12 @@
   check(find(A.state.phase, 'main', '汉')._baseColor === C.regimes.han, 'Han uses the Han colour');
   await go(140);
   check(find(A.state.phase, 'main', '东汉')._baseColor === C.regimes.han, 'Eastern Han reuses the Han colour');
+  await go(190);
+  const lateMains = A.state.phase.po.filter(function (f) { return f.r === 'main'; });
+  check(new Set(lateMains.map(function (f) { return f._baseColor; })).size > 1,
+    'late-Han main warlords do not collapse onto one colour');
+  check(find(A.state.phase, 'main', '曹操')._baseColor === C.regimes.wei,
+    'Cao Cao keeps the Wei colour; a multi-main phase is not painted with the first main colour only');
 
   // 3. Draw the final state to make sure the colour path does not throw.
   await A.setYear(1420); await sleep(100);
