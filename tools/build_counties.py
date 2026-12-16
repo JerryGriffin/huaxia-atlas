@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Build one exact-year historical administrative dataset.
 
 Unlike v1.0/v1.1, the output is not a set of benchmark-year snapshots.  It
@@ -268,28 +268,185 @@ P_1820 = parse_year_points(R1820P, 1820)
 for p in P_1911 + P_1820:
     pref_seats.append(p)
 
-annual = {
-    'src': 'CHGIS V6',
-    'version': 3,
-    'range': [FIRST, LAST],
-    'seats': seats,
-    'prefPolys': pref_polys,
-    'prefSeats': pref_seats,
-    'slices': {
-        '1820': {'counties': C_1820},
-        '1911': {'counties': C_1911},
-    },
-}
+# ---- runtime chunks (100-year buckets) -----------------------------------
+# The page only downloads the bucket that contains the displayed year.  A
+# feature active across two buckets is copied into both, so one request always
+# provides every seat/prefecture active in any year of that bucket.  Parent
+# prefecture candidates are precomputed here so the browser no longer runs
+# point-in-polygon tests for every county seat on first paint.
+BUCKET = 100
+
+
+def _feature_polygons(f):
+    g = f.get('g')
+    if not g:
+        return []
+    if isinstance(g, list):
+        return [g]
+    if g.get('t') == 'Polygon':
+        return [g['c']]
+    if g.get('t') == 'MultiPolygon':
+        return g['c']
+    return []
+
+
+def _polygon_area_js(ring):
+    s = 0.0
+    n = len(ring)
+    for i in range(n):
+        a = ring[i]
+        b = ring[(i + 1) % n]
+        s += a[0] * b[1] - b[0] * a[1]
+    return abs(s) / 2.0
+
+
+def _prepare_parent_geom(f):
+    polys = _feature_polygons(f)
+    if not polys:
+        return None
+    bl = [float('inf'), float('inf'), float('-inf'), float('-inf')]
+    area = 0.0
+    for poly in polys:
+        for ri, ring in enumerate(poly):
+            for pt in ring:
+                lon, lat = pt[0], pt[1]
+                if lon < bl[0]:
+                    bl[0] = lon
+                if lon > bl[2]:
+                    bl[2] = lon
+                if lat < bl[1]:
+                    bl[1] = lat
+                if lat > bl[3]:
+                    bl[3] = lat
+            if ri == 0:
+                area += _polygon_area_js(ring)
+    return (bl, polys, area)
+
+
+def _point_in_ring(pt, ring):
+    """Same ray casting / boundary convention as pointInRing() in app.js."""
+    x, y = pt[0], pt[1]
+    inside = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _point_in_prepared(geom, pt):
+    bl, polys, _area = geom
+    if pt[0] < bl[0] or pt[0] > bl[2] or pt[1] < bl[1] or pt[1] > bl[3]:
+        return False
+    for poly in polys:
+        if not poly:
+            continue
+        if _point_in_ring(pt, poly[0]):
+            in_hole = False
+            for h in range(1, len(poly)):
+                if _point_in_ring(pt, poly[h]):
+                    in_hole = True
+                    break
+            if not in_hole:
+                return True
+    return False
+
+
+def _parent_candidates(seat, prepared, bucket_polys):
+    """Indices into bucket_polys that contain the seat, smallest area first.
+
+    The lifetime filter is safe because the browser only asks for a parent at a
+    year when the seat itself is active; any polygon active then necessarily
+    overlaps the seat's own lifetime.
+    """
+    out = []
+    for idx, p in enumerate(bucket_polys):
+        if p['e'] < seat['b'] or p['b'] > seat['e']:
+            continue
+        geom = prepared[idx]
+        if geom is None:
+            continue
+        if _point_in_prepared(geom, seat['xy']):
+            out.append((geom[2], idx))
+    out.sort(key=lambda item: (item[0], item[1]))
+    return [idx for _area, idx in out]
+
+
+def _write_js(path, payload):
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(payload)
+
 
 os.makedirs(OUT, exist_ok=True)
-js = ('(function(){\n'
-      'window.AtlasData=window.AtlasData||{};\n'
-      'window.AtlasData.annual=' + json.dumps(annual, ensure_ascii=False, separators=(',', ':')) + ';\n'
-      '})();\n')
-out_path = os.path.join(OUT, 'annual.js')
-with open(out_path, 'w', encoding='utf-8') as fh:
-    fh.write(js)
-print('annual.js written:', round(len(js) / 1024 / 1024, 2), 'MB')
+annual_dir = os.path.join(OUT, 'annual')
+os.makedirs(annual_dir, exist_ok=True)
+# Drop chunks from a previous build with a different bucket count.
+for name in os.listdir(annual_dir):
+    if name == 'slices.js' or (name.startswith('b') and name.endswith('.js')):
+        os.remove(os.path.join(annual_dir, name))
+
+slices = {
+    '1820': {'counties': C_1820},
+    '1911': {'counties': C_1911},
+}
+slices_payload = ('(function(){\n'
+                  'window.AtlasData=window.AtlasData||{};\n'
+                  'window.AtlasData.annualSlices=' + json.dumps(slices, ensure_ascii=False, separators=(',', ':')) + ';\n'
+                  '})();\n')
+_write_js(os.path.join(annual_dir, 'slices.js'), slices_payload)
+
+bucket_meta = []
+chunk_bytes = 0
+for bi, start in enumerate(range(FIRST, LAST + 1, BUCKET)):
+    end = min(start + BUCKET - 1, LAST)
+    b_seats = [s for s in seats if s['b'] <= end and s['e'] >= start]
+    b_polys = [p for p in pref_polys if p['b'] <= end and p['e'] >= start]
+    b_pref_seats = [f for f in pref_seats if f['b'] <= end and f['e'] >= start]
+    prepared = [_prepare_parent_geom(p) for p in b_polys]
+    for seat in b_seats:
+        seat['pp'] = _parent_candidates(seat, prepared, b_polys)
+    chunk_id = 'b%d' % bi
+    chunk = {'seats': b_seats, 'prefPolys': b_polys, 'prefSeats': b_pref_seats}
+    payload = ('(function(){\n'
+               'window.AtlasData=window.AtlasData||{};\n'
+               'window.AtlasData.annualChunks=window.AtlasData.annualChunks||{};\n'
+               'window.AtlasData.annualChunks[' + json.dumps(chunk_id) + ']=' +
+               json.dumps(chunk, ensure_ascii=False, separators=(',', ':')) + ';\n'
+               '})();\n')
+    _write_js(os.path.join(annual_dir, chunk_id + '.js'), payload)
+    chunk_bytes += len(payload.encode('utf-8'))
+    bucket_meta.append({
+        'id': chunk_id, 'from': start, 'to': end,
+        'seats': len(b_seats), 'prefPolys': len(b_polys), 'prefSeats': len(b_pref_seats),
+    })
+    print('chunk %s %d..%d seats=%d prefPolys=%d prefSeats=%d' % (
+        chunk_id, start, end, len(b_seats), len(b_polys), len(b_pref_seats)))
+
+index = {
+    'src': 'CHGIS V6',
+    'version': 4,
+    'range': [FIRST, LAST],
+    'bucket': BUCKET,
+    'start': FIRST,
+    'path': 'data/counties/annual/',
+    'slicesFile': 'data/counties/annual/slices.js',
+    'buckets': bucket_meta,
+}
+index_payload = ('(function(){\n'
+                 'window.AtlasData=window.AtlasData||{};\n'
+                 'window.AtlasData.annualIndex=' + json.dumps(index, ensure_ascii=False, separators=(',', ':')) + ';\n'
+                 '})();\n')
+index_path = os.path.join(OUT, 'annual-index.js')
+_write_js(index_path, index_payload)
+# The monolithic file is no longer part of the runtime payload.
+legacy_path = os.path.join(OUT, 'annual.js')
+if os.path.exists(legacy_path):
+    os.remove(legacy_path)
+print('annual chunks:', len(bucket_meta), 'files,', round(chunk_bytes / 1024 / 1024, 2), 'MB total; index', len(index_payload), 'bytes')
+print('slices.js:', round(len(slices_payload.encode('utf-8')) / 1024, 1), 'KB')
 print('seats', len(seats), 'prefPolys', len(pref_polys), 'prefSeats', len(pref_seats))
 print('slices: 1820 counties', len(C_1820), '; 1911 counties', len(C_1911))
 

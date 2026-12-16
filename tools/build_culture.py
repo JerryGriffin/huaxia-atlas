@@ -31,8 +31,9 @@ exporting the source polygons and generating the gap-repair patches:
     python tools/build_gapfix.py .
     python tools/build_culture.py .
 
-The output is data/culture.js.  Gap patches assigned to Chinese members are
-included in the union; patches assigned only to neighbours stay outside it.
+The output is one file per period under data/culture/<period>.js so the page
+only downloads the displayed period.  Gap patches assigned to Chinese members
+are included in the union; patches assigned only to neighbours stay outside it.
 """
 from __future__ import annotations
 
@@ -131,14 +132,18 @@ def main():
     phases = src["phases"]
     land = unary_union([shape(f["geometry"]).buffer(0) for f in land_fc["features"]])
 
-    # Gap-repair patches (resources/gapfix.js) are part of the effective polity
-    # geometry the browser renders, so any patch assigned to a Chinese member
-    # must also enter the dissolved cultural sphere.
-    gapfix_path = root / "data" / "gapfix.js"
+    # Gap-repair patches (data/gapfix/<period>.js) are part of the effective
+    # polity geometry the browser renders, so any patch assigned to a Chinese
+    # member must also enter the dissolved cultural sphere.
+    gapfix_dir = root / "data" / "gapfix"
     gapfix = {}
-    if gapfix_path.exists():
-        text = gapfix_path.read_text(encoding="utf-8")
-        gapfix = json.loads(text[text.index("=") + 1:text.rindex(";})();")])
+    if gapfix_dir.is_dir():
+        for gapfix_path in sorted(gapfix_dir.glob("*.js")):
+            text = gapfix_path.read_text(encoding="utf-8")
+            start = text.index("window.AtlasGapfix[") + len("window.AtlasGapfix[")
+            end = text.index("]=", start)
+            period_id = json.loads(text[start:end])
+            gapfix[period_id] = json.loads(text[text.index("=", end) + 1:text.rindex(";})();")])
         print("空洞修补补片:", sum(len(v) for p in gapfix.values() for v in p.values()), "个")
 
     # Taiwan, Hong Kong and Macau are absent from the PRC main polity polygon
@@ -214,11 +219,24 @@ def main():
         }
         total += 1
 
-    out_path = root / "data" / "culture.js"
-    payload = "(function(){window.AtlasCulture=" + json.dumps(out, ensure_ascii=False, separators=(",", ":")) + ";})();\n"
-    out_path.write_text(payload, encoding="utf-8")
-    size_mb = out_path.stat().st_size / (1024 * 1024)
-    print("已写入 %s：%d 个分期，%.2f MB，用时 %.1fs" % (out_path, total, size_mb, time.time() - started))
+    out_dir = root / "data" / "culture"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("*.js"):
+        old.unlink()
+    total_bytes = 0
+    for period_id in sorted({phase["period"] for phase in phases}):
+        recs = out.get(period_id, {})
+        payload = ("(function(){window.AtlasCulture=window.AtlasCulture||{};window.AtlasCulture[" +
+                   json.dumps(period_id) + "]=" +
+                   json.dumps(recs, ensure_ascii=False, separators=(",", ":")) + ";})();\n")
+        path = out_dir / (period_id + ".js")
+        path.write_text(payload, encoding="utf-8")
+        total_bytes += len(payload.encode("utf-8"))
+    legacy = root / "data" / "culture.js"
+    if legacy.exists():
+        legacy.unlink()
+    size_mb = total_bytes / (1024 * 1024)
+    print("已写入 %s/*.js：%d 个分期，%.2f MB，用时 %.1fs" % (out_dir, total, size_mb, time.time() - started))
 
 
 if __name__ == "__main__":

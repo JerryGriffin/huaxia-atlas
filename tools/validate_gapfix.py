@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate data/gapfix.js against the current polity snapshots.
+"""Validate data/gapfix/<period>.js against the current polity snapshots.
 
 Checks:
 * every patch index / target name / target role matches the phase;
@@ -48,8 +48,16 @@ def main():
     inp = root / ".build" / "culture-input"
     phases = json.loads((inp / "phases.json").read_text(encoding="utf-8"))["phases"]
     land = unary_union([shape(f["geometry"]).buffer(0) for f in json.loads((inp / "land.geojson").read_text(encoding="utf-8"))["features"]])
-    text = (root / "data" / "gapfix.js").read_text(encoding="utf-8")
-    gapfix = json.loads(text[text.index("=") + 1:text.rindex(";})();")])
+    gapfix = {}
+    gapfix_dir = root / "data" / "gapfix"
+    if not gapfix_dir.is_dir():
+        raise SystemExit("缺少 data/gapfix/；请先运行 py tools/build_gapfix.py .")
+    for gapfix_path in sorted(gapfix_dir.glob("*.js")):
+        text = gapfix_path.read_text(encoding="utf-8")
+        start = text.index("window.AtlasGapfix[") + len("window.AtlasGapfix[")
+        end = text.index("]=", start)
+        period_id = json.loads(text[start:end])
+        gapfix[period_id] = json.loads(text[text.index("=", end) + 1:text.rindex(";})();")])
 
     qing = next(p for p in phases if p["period"] == "qing" and p["key"] == "s_qing_d")
     mask = unary_union([as_shape(f["g"]).buffer(0) for f in qing["po"] if f["r"] in ROLES]).intersection(land).buffer(0)

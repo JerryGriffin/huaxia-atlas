@@ -13,7 +13,9 @@
   DATA.polities = DATA.polities || {};
   DATA.counties = DATA.counties || {};
   DATA.countyMeta = DATA.countyMeta || {};
-  DATA.annual = DATA.annual || null;
+  DATA.annualIndex = DATA.annualIndex || null;
+  DATA.annualChunks = DATA.annualChunks || {};
+  DATA.annualSlices = DATA.annualSlices || null;
   DATA.parcels1911 = DATA.parcels1911 || null;
   const $ = function (sel, root) { return (root || document).querySelector(sel); };
   const $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
@@ -563,18 +565,23 @@
     const lookup = y >= ANNUAL_LAST ? ANNUAL_LAST : y;
     return { type: 'annual', lookup: lookup, key: String(lookup), baseline: lookup !== y };
   }
-  function prepareAnnual() {
-    const A = DATA.annual;
-    if (!A) return null;
-    if (A._prepared) return A;
-    A.seats.forEach(prepareFeature);
-    A.prefPolys.forEach(prepareFeature);
-    A.prefSeats.forEach(prepareFeature);
-    A.slices['1820'].counties.forEach(prepareFeature);
-    A.slices['1911'].counties.forEach(prepareFeature);
-    (A.slices['1911'].bounds || []).forEach(prepareFeature);
-    A._prepared = true;
-    return A;
+  function annualBucketForYear(lookup) {
+    const idx = DATA.annualIndex;
+    if (!idx || !idx.buckets || !idx.buckets.length) return null;
+    if (lookup < idx.range[0] || lookup > idx.range[1]) return null;
+    const i = Math.floor((lookup - idx.start) / idx.bucket);
+    let b = idx.buckets[i];
+    if (!b || lookup < b.from || lookup > b.to) {
+      for (let k = 0; k < idx.buckets.length; k++) {
+        if (lookup >= idx.buckets[k].from && lookup <= idx.buckets[k].to) return idx.buckets[k];
+      }
+      return null;
+    }
+    return b;
+  }
+  function annualChunkFor(lookup) {
+    const b = annualBucketForYear(lookup);
+    return (b && DATA.annualChunks) ? DATA.annualChunks[b.id] : null;
   }
   function prepareParcels1911() {
     const P = DATA.parcels1911;
@@ -596,8 +603,11 @@
     return out;
   }
   function annualSeatsFor(A, lookup) {
-    if (lookup === 1820) return A.slices['1820'].counties;
-    if (lookup === 1911) return A.slices['1911'].counties;
+    if (lookup === 1820 || lookup === 1911) {
+      const slices = DATA.annualSlices;
+      const slice = slices && slices[String(lookup)];
+      return slice ? (slice.counties || []) : [];
+    }
     return A.seats.filter(function (s) { return s.b <= lookup && s.e >= lookup; });
   }
   function prefCoveredBySameName(point, polys, byName) {
@@ -607,11 +617,13 @@
     return false;
   }
   function buildAnnualView(year) {
-    const A = prepareAnnual();
-    if (!A) return null;
     const lookup = year >= ANNUAL_LAST ? ANNUAL_LAST : year;
+    const A = annualChunkFor(lookup);
+    if (!A) return null;
     const counties = dedupeAnnualSeats(annualSeatsFor(A, lookup));
+    counties.forEach(prepareFeature);
     const polys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    polys.forEach(prepareFeature);
     const byName = Object.create(null);
     for (let i = 0; i < polys.length; i++) {
       const n = polys[i].n;
@@ -619,15 +631,25 @@
     }
     const prefs = polys.slice();
     const prefSeats = A.prefSeats.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    prefSeats.forEach(prepareFeature);
     for (let i = 0; i < prefSeats.length; i++) {
       if (!prefCoveredBySameName(prefSeats[i], polys, byName)) prefs.push(prefSeats[i]);
     }
     // Series years get their parent by real containment in an active CHGIS
-    // prefecture polygon.  If none covers the seat, no parent is invented.
+    // prefecture polygon.  parent candidates are precomputed at build time
+    // (`pp` indexes into this chunk's prefPolys, smallest area first); the
+    // point-in-polygon fallback keeps older chunks working.
     if (lookup !== 1820 && lookup !== 1911) {
       for (let ci = 0; ci < counties.length; ci++) {
         const c = counties[ci];
         c.p = '';
+        if (c.pp && c.pp.length) {
+          for (let pi = 0; pi < c.pp.length; pi++) {
+            const p = A.prefPolys[c.pp[pi]];
+            if (p && p.b <= lookup && p.e >= lookup) { c.p = p.n; break; }
+          }
+          continue;
+        }
         let best = null;
         for (let pi = 0; pi < polys.length; pi++) {
           const p = polys[pi], bl = p._bl;
@@ -3252,23 +3274,42 @@
       setMapStatus('正在展开舆图…');
       polPromise = loadScriptOnce('data/polities/' + period.map + '.js', function () { return !!DATA.polities[period.id]; });
     }
+    let culturePromise = null;
+    if (!CULTURE[period.id]) {
+      culturePromise = loadScriptOnce('data/culture/' + period.id + '.js', function () { return !!CULTURE[period.id]; });
+    }
+    let gapfixPromise = null;
+    if (!(window.AtlasGapfix && window.AtlasGapfix[period.id])) {
+      gapfixPromise = loadScriptOnce('data/gapfix/' + period.id + '.js', function () { return !!(window.AtlasGapfix && window.AtlasGapfix[period.id]); });
+    }
     let countyPromise = null;
     if (mode && mode.type === 'modern' && !DATA.counties.modern) {
       setMapStatus(polPromise ? '正在展开舆图…' : '正在展开州县…');
       countyPromise = loadScriptOnce('data/counties/modern.js', function () { return !!DATA.counties.modern; });
     } else if (mode && mode.type === 'annual') {
-      const loads = [];
-      if (!DATA.annual) loads.push(loadScriptOnce('data/counties/annual.js', function () { return !!DATA.annual; }));
-      if (mode.lookup === 1911 && !DATA.parcels1911) {
-        loads.push(loadScriptOnce('data/counties/parcels-1911.js', function () { return !!DATA.parcels1911; }));
-      }
-      if (loads.length) {
-        setMapStatus(polPromise ? '正在展开舆图…' : '正在展开历年州县…');
-        countyPromise = Promise.all(loads);
-      }
+      const annualLookup = mode.lookup;
+      countyPromise = (async function () {
+        if (!DATA.annualIndex) await loadScriptOnce('data/counties/annual-index.js', function () { return !!DATA.annualIndex; });
+        const bucket = annualBucketForYear(annualLookup);
+        const loads = [];
+        if (bucket && !(DATA.annualChunks && DATA.annualChunks[bucket.id])) {
+          loads.push(loadScriptOnce(DATA.annualIndex.path + bucket.id + '.js', function () { return !!(DATA.annualChunks && DATA.annualChunks[bucket.id]); }));
+        }
+        if ((annualLookup === 1820 || annualLookup === 1911) && !DATA.annualSlices) {
+          loads.push(loadScriptOnce(DATA.annualIndex.slicesFile, function () { return !!DATA.annualSlices; }));
+        }
+        if (annualLookup === 1911 && !DATA.parcels1911) {
+          loads.push(loadScriptOnce('data/counties/parcels-1911.js', function () { return !!DATA.parcels1911; }));
+        }
+        await Promise.all(loads);
+      })();
+      setMapStatus(polPromise ? '正在展开舆图…' : '正在展开历年州县…');
     }
+    if (culturePromise || gapfixPromise) setMapStatus('正在展开舆图…');
     try {
       if (polPromise) await polPromise;
+      if (culturePromise) await culturePromise;
+      if (gapfixPromise) await gapfixPromise;
       if (seq !== state.reqSeq) return;
       if (countyPromise) await countyPromise;
       if (seq !== state.reqSeq) return;

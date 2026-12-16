@@ -12,7 +12,7 @@
   - Time Series County/Prefecture Points 与 Time Series Prefecture Polygons（经下述 `chgis_visualization` 紧凑导出取得）
   - `v6_1820_cnty_pts`、`v6_1820_pref_pts`、`v6_1911_cnty_pts`、`v6_1911_pref_pts`（官方 1820/1911 切片）
   - `v6_1911_cnty_pgn`（官方 1911 年县级多边形）
-- **本项目生成的衍生内容**（位于 `data/counties/annual.js` 与 `data/counties/parcels-1911.js`，`modern.js` 和 `early.js` 除外）：
+- **本项目生成的衍生内容**（位于 `data/counties/annual/` 与 `data/counties/parcels-1911.js`，`modern.js` 和 `early.js` 除外）：
   - 历史县治点、府治点的名称、今地、经纬度与起讫年；
   - CHGIS 时间序列与 1820/1911 官方切片的府州多边形；
   - CHGIS 1911 年县级多边形经反投影、mapshaper 拓扑清理与简化后的填色县级地块（1,971 个）及 1911 年府州底块（392 个）；
@@ -22,9 +22,9 @@
 - **授权条件**：CHGIS V6 的许可为「供学术研究免费使用，不得商业使用、转售或再分发」（*free for academic research, no commercial use, resale, or redistribution permitted*）。官方页面及数据包中的说明还要求引用：
   > CHGIS, Version: 6. (c) Fairbank Center for Chinese Studies of Harvard University and the Center for Historical Geographical Studies at Fudan University, 2016.
 - **对本项目的约束**：
-  - 本项目（尤其 `data/counties/annual.js`、`data/counties/parcels-1911.js`）只能在**个人学习、学术研究、非商业展示**范围内使用；
+  - 本项目（尤其 `data/counties/annual/`、`data/counties/parcels-1911.js`）只能在**个人学习、学术研究、非商业展示**范围内使用；
   - **不得公开再分发**本项目整体或其中 CHGIS 衍生素材（包括上传至公开仓库、网盘、网站、应用商店、数据集、论文附件等）；
-  - 如需公开部署、商业使用或再分发，请先删除全部 CHGIS 衍生素材（`data/counties/annual.js`、`data/counties/parcels-1911.js` 及其任何再加工版本），并自行向 CHGIS / Harvard Dataverse 取得授权或替换为其他合法数据；
+  - 如需公开部署、商业使用或再分发，请先删除全部 CHGIS 衍生素材（`data/counties/annual/`、`data/counties/parcels-1911.js` 及其任何再加工版本），并自行向 CHGIS / Harvard Dataverse 取得授权或替换为其他合法数据；
   - CHGIS 不保证数据在所有时期和地区的完整性与准确性；本项目对派生字段、边界简化、投影换算与任何错误负责，不代表 CHGIS。CHGIS 也明确提示，其早期府州多边形存在大量缺环；本项目对这些缺环不作算法填补。
 - **引用建议**：
   > CHGIS, Version: 6. (c) Fairbank Center for Chinese Studies of Harvard University and the Center for Historical Geographical Studies at Fudan University, 2016.
@@ -86,4 +86,4 @@
 
 ---
 
-最后更新：2026-12-16（v1.3：1911 年县级/府州多边形经 mapshaper 清理后作为填色地块显示）
+最后更新：2026-12-16（v1.15：县级数据按 100 年分桶、文化与空洞修补按时期分片，CHGIS 衍生内容范围不变）

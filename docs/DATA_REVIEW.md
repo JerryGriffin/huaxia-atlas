@@ -1,7 +1,7 @@
-# v1.3–v1.14 历史政区、地块与文化圈数据校核记录
+# v1.3–v1.15 历史政区、地块与文化圈数据校核记录
 
 日期：2026-12-16  
-范围：`data/counties/annual.js`（前 221—1911 逐年县治点/府州多边形）、`data/counties/parcels-1911.js`（1911 年填色地块）、`assets/js/app.js` 的地块渲染与交互，以及 1912—1948、1949 年后的边界处理。
+范围：`data/counties/annual/`（前 221—1911 逐年县治点/府州多边形，100 年一桶分片）与 `annual-index.js`、`slices.js`、`data/counties/parcels-1911.js`（1911 年填色地块）、`assets/js/app.js` 的地块渲染与交互，以及 1912—1948、1949 年后的边界处理。
 
 主要来源：CHGIS V6（[Harvard Dataverse](https://dataverse.harvard.edu/dataverse/chgis_v6)，Fairbank Center for Chinese Studies / 复旦大学历史地理研究中心，2016）；时间序列 GeoJSON 整理参考 [xinpzhan/chgis_visualization](https://github.com/xinpzhan/chgis_visualization)；CHGIS 官方 1820/1911 年切片与 1911 年县级多边形从 Harvard Dataverse 取得；历史地理校核参考谭其骧主编《中国历史地图集》（未使用其扫描件或矢量化数据）。1911 年多边形在构建期用 mapshaper（MPL-2.0）做拓扑清理。
 
@@ -31,13 +31,13 @@
 
 ## 3. 数据结构
 
-### `data/counties/annual.js`
+### `data/counties/annual/`（`b0.js`–`b21.js`）与 `annual-index.js`、`slices.js`
 
-- `seats`：10,476 条 CHGIS V6 时间序列县治点，字段 `b`、`e`、`xy`、`loc`、`n`、`k`，**无 `g`**。
-- `prefPolys`：3,927 条时间序列府州多边形，字段 `b`、`e`、`g`、名称、类型、来源标记。
+- `seats`：10,476 条 CHGIS V6 时间序列县治点（跨桶去重后的源记录数），字段 `b`、`e`、`xy`、`loc`、`n`、`k`，**无 `g`**；桶内另带 `pp` 父级候选索引（按面积从小到大，指向本桶 `prefPolys`）。
+- `prefPolys`：3,927 条时间序列府州多边形（源记录数；其中 2 条完全重复，代码按 3,925 个唯一几何校验），字段 `b`、`e`、`g`、名称、类型、来源标记。
 - `prefSeats`：5,867 条府州治所标签记录（时间序列 + 官方 1820/1911 府治点）。
-- `slices['1820']`：1,859 条官方县治点；`slices['1911']`：2,154 条官方县治点。
-- 浏览器按 `b <= year <= e` 过滤；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注“民国暂用”；1949 年后改用 `modern.js`。
+- 每个 `b*.js` 只包含与该桶年份范围有交集的记录；跨桶存续的要素复制进每个覆盖它的桶。浏览器只加载当前年份所在的桶，按 `b <= year <= e` 过滤。
+- `slices.js` 的 `1820` 切片有 1,859 条官方县治点，`1911` 切片有 2,154 条官方县治点；1820/1911 用官方切片，1912—1948 暂用 1911 切片并标注“民国暂用”，1949 年后改用 `modern.js`。
 
 ### `data/counties/parcels-1911.js`
 
@@ -185,7 +185,7 @@ py tools/validate_gapfix.py .
 ### 9.2 校验
 
 ```powershell
-node --check assets/js/app.js data/config.js data/colors.js data/culture.js
+node --check assets/js/app.js data/config.js data/colors.js data/counties/annual-index.js
 node tools/cdp_run.js . tools/style_smoke.js .build/style-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/annual_smoke.js .build/annual-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 8000 1440,900
@@ -215,7 +215,7 @@ node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 8000 144
 
 ```powershell
 py tools/build_geo.py .
-node --check assets/js/app.js data/config.js data/colors.js data/culture.js
+node --check assets/js/app.js data/config.js data/colors.js data/counties/annual-index.js
 node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 8000 1440,900
 ```
 
@@ -272,7 +272,7 @@ node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 8000 1440,900
 ### 14.2 验证
 
 ```powershell
-node --check assets/js/app.js data/config.js data/colors.js data/culture.js
+node --check assets/js/app.js data/config.js data/colors.js data/counties/annual-index.js
 node --check tools/interaction_smoke.js
 node tools/cdp_run.js . tools/annual_smoke.js .build/annual-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 8000 1440,900
@@ -296,4 +296,30 @@ py tools/validate_gapfix.py .
 - 单击与双击共用指针：本版用“两次单击回滚后缩放”的方式避免误展开；若浏览器不发出 `dblclick`（某些触摸环境），仍按两次单击处理。单手/单指操作已回归，双指缩放仍未实现。
 - 命中测试的陆地掩膜使用与绘制相同的 Natural Earth 1:50m 陆地环，因此只保证“画得出来的地方可点”，不提高 1:50m 海岸线本身的分辨率。
 - 载入失败回滚依赖已有一个成功显示的年份；首次打开且数据文件缺失时只能显示载入失败提示，需修复文件或刷新重试。
+
+## 15. v1.15 数据分片与首屏加载优化
+
+### 15.1 问题
+
+“展卷中”遮罩要等首年数据下载、解析、几何准备与首年视图计算全部完成后才隐藏。初始年份为 742 年（唐），原实现无条件加载 `data/culture.js`（4.0 MB）与 `data/gapfix.js`（1.4 MB），再动态加载 `data/polities/tang.js`（7.8 MB）与 `data/counties/annual.js`（9.2 MB）。首屏所需数据约 14.28 MB 原始 / 1.39 MB gzip（不含政权文件）；本地无缓存首屏约 2.29 s，其中主线程有累计约 1.3 s 长任务，`prepareAnnual()` 会准备全部 2,133 年的要素，`buildAnnualView()` 还会对每个县治逐点做府州点面判断。
+
+### 15.2 改动
+
+- `tools/build_counties.py` 输出 22 个 100 年分桶（`data/counties/annual/b0.js`–`b21.js`）、桶表 `data/counties/annual-index.js`、1820/1911 切片 `data/counties/annual/slices.js`；删除运行时不再使用的 `data/counties/annual.js`。跨桶存续的要素复制进每个覆盖它的桶，保证只加载一个桶即可得到该年全部有效记录。
+- 县治记录的父级归属在构建期按与 `pointInFeature()` 相同的射线法预计算为 `pp`（本桶 `prefPolys` 的索引，按面积从小到大）；浏览器按当年有效的府州选取第一个，不再逐点做点面判断，旧数据无 `pp` 时仍保留回退路径。
+- `tools/build_gapfix.py`、`tools/build_culture.py` 改为按时期输出 `data/gapfix/<period>.js`、`data/culture/<period>.js`；`index.html` 不再静态加载这两个大文件，`setYear()` 按当前时期按需加载，并与政权文件并行请求。
+- `prepareAnnual()` 移除，`buildAnnualView()` 只对当前年份有效的县治、府州与府州治所调用 `prepareFeature()`；仅准备当前桶中当年有效的要素。
+
+### 15.3 验证
+
+- `py tools/build_counties.py .`、`py tools/build_gapfix.py .`、`py tools/build_culture.py .` 重建成功：22 个县治桶、22 个修补分期、233 个文化圈分期；`validate_admin_data.py` 与 `validate_gapfix.py` 通过（1911 县/府地块重叠 0 对、1,919 处补片、0 残留空洞）。
+- 离线对比旧 `annual.js` 与新分桶数据在 23 个代表年份的父级套合结果：28,386 个县治–年份样本，0 个不一致。
+- `node --check` 检查应用、配置、桶表与全部分片文件通过；`tools/annual_smoke.js`（16 项，含“首屏仅加载 b9 桶”）、`tools/culture_smoke.js`（40 项）在真实 Chrome 中通过。
+- 本机同一无头 Chrome、无缓存、`file://` 实测：742 年首屏数据由 14.28 MB 原始 / 1.39 MB gzip 降至 1.62 MB / 186 KB（不含 7.8 MB 的 `tang.js`）；首屏遮罩隐藏时间约 2.29 s → 1.67 s，DOMContentLoaded 约 0.65 s → 0.41 s。包含 `tang.js` 的初始 gzip 总量约 3.8 MB → 2.6 MB。
+
+### 15.4 证据边界
+
+- 100 年分桶会增加仓库总体积（跨桶要素与 `pp` 重复存储，分桶合计约 16.5 MB），但运行时只下载一个桶；桶越大，单次首屏数据越多，桶越小则文件数与重复率越高。当前 100 年为本机实测的折中。
+- `tang.js` 等政权文件仍是首屏网络的主要部分，本版未拆分；分桶只解决县级、文化与空洞修补数据的过大与预处理成本。
+- 性能数字来自本机无缓存、本地文件与无头 Chrome，只作回归参考；线上 GitHub Pages 的网络延迟仍可能主导实际等待时间。
 

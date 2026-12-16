@@ -12,7 +12,11 @@
   await sleep(1200);
   const A = window.__atlas;
   if (!A) throw new Error('window.__atlas is not available');
-  if (!window.AtlasData || !window.AtlasData.annual) throw new Error('annual.js was not loaded');
+  if (!window.AtlasData || !window.AtlasData.annualIndex) throw new Error('annual-index.js was not loaded');
+  const initialChunks = Object.keys(window.AtlasData.annualChunks || {});
+  if (initialChunks.length !== 1 || initialChunks[0] !== 'b9') {
+    throw new Error('initial load should fetch only the 679..778 bucket, got ' + initialChunks.join(','));
+  }
 
   async function go(y) { await A.setYear(y); await sleep(80); return A.state; }
   const checks = [];

@@ -15,8 +15,20 @@
   await sleep(1000);
   const A = window.__atlas;
   if (!A) throw new Error('window.__atlas is not available');
-  const store = window.AtlasCulture;
-  if (!store) throw new Error('data/culture.js was not loaded');
+  const store = window.AtlasCulture || (window.AtlasCulture = {});
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = function () { reject(new Error('无法载入：' + src)); };
+      document.head.appendChild(s);
+    });
+  }
+  // Culture geometry is now split per period; load all of them so this test
+  // can still verify the 22-period record contract, including dormant PRC.
+  await Promise.all(window.AtlasConfig.periods.filter(function (p) { return !store[p.id]; })
+    .map(function (p) { return loadScript('data/culture/' + p.id + '.js'); }));
 
   const checks = [];
   function check(ok, label) { checks.push((ok ? 'PASS ' : 'FAIL ') + label); if (!ok) throw new Error('FAIL: ' + label); }

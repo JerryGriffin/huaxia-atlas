@@ -12,7 +12,9 @@ import re
 import sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else '.'
-path = os.path.join(root, 'data', 'counties', 'annual.js')
+index_path = os.path.join(root, 'data', 'counties', 'annual-index.js')
+annual_dir = os.path.join(root, 'data', 'counties', 'annual')
+slices_path = os.path.join(annual_dir, 'slices.js')
 parcels_path = os.path.join(root, 'data', 'counties', 'parcels-1911.js')
 
 errors = []
@@ -80,69 +82,140 @@ def dedupe_seats(items):
     return out
 
 
-if not os.path.exists(path):
-    print('MISSING', path)
+if not os.path.exists(index_path):
+    print('MISSING', index_path)
     sys.exit(1)
 
-src = open(path, encoding='utf-8').read()
-m = re.search(r'window\.AtlasData\.annual=(\{.*\});', src, re.S)
+src = open(index_path, encoding='utf-8').read()
+m = re.search(r'window\.AtlasData\.annualIndex=(\{.*\});', src, re.S)
 if not m:
-    print('annual assignment not found')
+    print('annualIndex assignment not found')
     sys.exit(1)
 try:
-    A = json.loads(m.group(1))
+    IDX = json.loads(m.group(1))
 except Exception as exc:
-    print('annual JSON parse failed:', exc)
+    print('annualIndex JSON parse failed:', exc)
     sys.exit(1)
-
-print('annual.js', round(len(src) / 1024 / 1024, 2), 'MB')
-print('top-level keys:', ', '.join(A.keys()))
+print('annual-index.js', round(len(src) / 1024, 1), 'KB;',
+      'range', IDX.get('range'), 'bucket', IDX.get('bucket'),
+      'buckets', len(IDX.get('buckets') or []))
 if 'tgaz' in src.lower():
-    err('TGAZ records found in annual.js (should be filtered out)')
+    err('TGAZ records found in annual-index.js (should be filtered out)')
 
-seats = A.get('seats') or []
-polys = A.get('prefPolys') or []
-pref_seats = A.get('prefSeats') or []
-print('seats', len(seats), '| prefPolys', len(polys), '| prefSeats', len(pref_seats))
+buckets = IDX.get('buckets') or []
+if not buckets:
+    err('annual index has no buckets')
+if not os.path.isdir(annual_dir):
+    err('missing annual chunk directory')
+    chunks = {}
+else:
+    chunks = {}
+    files = {}
+    for name in os.listdir(annual_dir):
+        if name.startswith('b') and name.endswith('.js'):
+            files[name[:-3]] = os.path.join(annual_dir, name)
+    expected_ids = {b['id'] for b in buckets}
+    if set(files) != expected_ids:
+        err('chunk files do not match index buckets: extra=%s missing=%s' % (
+            sorted(set(files) - expected_ids), sorted(expected_ids - set(files))))
+    total_bytes = 0
+    for b in buckets:
+        path = files.get(b['id'])
+        if not path:
+            continue
+        text = open(path, encoding='utf-8').read()
+        total_bytes += len(text)
+        if 'tgaz' in text.lower():
+            err('TGAZ records found in chunk ' + b['id'])
+        cm = re.search(r'window\.AtlasData\.annualChunks\["?' + re.escape(b['id']) +
+                       r'"?\]=(\{.*\});', text, re.S)
+        if not cm:
+            err('chunk assignment not found: ' + b['id'])
+            continue
+        try:
+            chunk = json.loads(cm.group(1))
+        except Exception as exc:
+            err('chunk %s JSON parse failed: %s' % (b['id'], exc))
+            continue
+        chunks[b['id']] = chunk
+        c_seats = chunk.get('seats') or []
+        c_polys = chunk.get('prefPolys') or []
+        c_pref_seats = chunk.get('prefSeats') or []
+        if (len(c_seats), len(c_polys), len(c_pref_seats)) != (
+                b.get('seats'), b.get('prefPolys'), b.get('prefSeats')):
+            err('bucket %s counts differ from index: %s' % (
+                b['id'], (len(c_seats), len(c_polys), len(c_pref_seats))))
+        for group, label in ((c_seats, 'seat'), (c_pref_seats, 'prefSeat'), (c_polys, 'prefPoly')):
+            for f in group:
+                if not f.get('n'):
+                    err('%s in %s missing name' % (label, b['id']))
+                if not valid_dates(f):
+                    err('%s %r in %s invalid dates' % (label, f.get('n'), b['id']))
+                if not (f['b'] <= b['to'] and f['e'] >= b['from']):
+                    err('%s %r in %s is outside its bucket years' % (label, f.get('n'), b['id']))
+                if label != 'prefPoly':
+                    if not valid_xy(f.get('xy')):
+                        err('%s %r in %s invalid xy' % (label, f.get('n'), b['id']))
+                    if 'g' in f:
+                        err('%s %r in %s has polygon geometry' % (label, f.get('n'), b['id']))
+                else:
+                    if not valid_xy(f.get('xy')):
+                        err('%s %r in %s invalid anchor' % (label, f.get('n'), b['id']))
+                    if not valid_g(f.get('g')):
+                        err('%s %r in %s malformed geometry' % (label, f.get('n'), b['id']))
+                    if not f.get('src'):
+                        err('%s %r in %s missing source' % (label, f.get('n'), b['id']))
+        for s in c_seats:
+            if 'pp' not in s or not isinstance(s.get('pp'), list):
+                err('seat %r in %s is missing precomputed parent candidates' % (s.get('n'), b['id']))
+                continue
+            for idx in s['pp']:
+                if not isinstance(idx, int) or idx < 0 or idx >= len(c_polys):
+                    err('seat %r in %s has invalid parent index %r' % (s.get('n'), b['id'], idx))
+    print('annual chunks:', len(chunks), 'files,', round(total_bytes / 1024 / 1024, 2), 'MB total')
 
-if len(seats) != 10476:
-    warn('seat record count differs from reference 10476: %d' % len(seats))
-if len(polys) != 3927:
-    warn('prefecture polygon count differs from reference 3927: %d' % len(polys))
-if len(pref_seats) != 5867:
-    warn('prefecture seat count differs from reference 5867: %d' % len(pref_seats))
+seats = []
+polys = []
+pref_seats = []
+for chunk in chunks.values():
+    seats.extend(chunk.get('seats') or [])
+    polys.extend(chunk.get('prefPolys') or [])
+    pref_seats.extend(chunk.get('prefSeats') or [])
 
-for i, f in enumerate(seats):
-    if not f.get('n'):
-        err('seat %d missing name' % i)
-    if not valid_xy(f.get('xy')):
-        err('seat %r invalid xy' % f.get('n'))
-    if not valid_dates(f):
-        err('seat %r invalid dates' % f.get('n'))
-    if 'g' in f:
-        err('seat %r has polygon geometry' % f.get('n'))
 
-for i, f in enumerate(pref_seats):
-    if not valid_xy(f.get('xy')):
-        err('prefSeat %r invalid xy' % f.get('n'))
-    if not valid_dates(f):
-        err('prefSeat %r invalid dates' % f.get('n'))
-    if 'g' in f:
-        err('prefSeat %r has polygon geometry' % f.get('n'))
+def uniq_count(items, key):
+    return len({json.dumps(key(f), ensure_ascii=False, sort_keys=True) for f in items})
 
-for i, f in enumerate(polys):
-    if not f.get('n'):
-        err('pref polygon %d missing name' % i)
-    if not valid_dates(f):
-        err('pref polygon %r invalid dates' % f.get('n'))
-    if not valid_xy(f.get('xy')):
-        err('pref polygon %r invalid anchor' % f.get('n'))
-    if not valid_g(f.get('g')):
-        err('pref polygon %r malformed geometry' % f.get('n'))
-    if not f.get('src'):
-        err('pref polygon %r missing source' % f.get('n'))
 
-slices = A.get('slices') or {}
+u_seats = uniq_count(seats, lambda f: [f.get('n'), f.get('k'), f.get('b'), f.get('e'), f.get('xy'), f.get('loc')])
+u_polys = uniq_count(polys, lambda f: [f.get('n'), f.get('k'), f.get('b'), f.get('e'), f.get('xy'), f.get('src'), f.get('g')])
+u_pref_seats = uniq_count(pref_seats, lambda f: [f.get('n'), f.get('k'), f.get('b'), f.get('e'), f.get('xy'), f.get('loc'), f.get('src')])
+print('unique seats', u_seats, '| unique prefPolys', u_polys, '| unique prefSeats', u_pref_seats,
+      '(exact duplicates in the source are collapsed by this count)')
+if u_seats != 10476:
+    warn('unique seat count differs from reference 10476: %d' % u_seats)
+if u_polys != 3925:
+    warn('unique prefecture polygon count differs from reference 3925: %d' % u_polys)
+if u_pref_seats != 5867:
+    warn('unique prefecture seat count differs from reference 5867: %d' % u_pref_seats)
+
+if not os.path.exists(slices_path):
+    err('missing slices.js')
+    slices = {}
+else:
+    ssrc = open(slices_path, encoding='utf-8').read()
+    sm = re.search(r'window\.AtlasData\.annualSlices=(\{.*\});', ssrc, re.S)
+    if not sm:
+        err('annualSlices assignment not found')
+        slices = {}
+    else:
+        try:
+            slices = json.loads(sm.group(1))
+        except Exception as exc:
+            err('annualSlices JSON parse failed: %s' % exc)
+            slices = {}
+    print('slices.js', round(len(ssrc) / 1024, 1), 'KB')
+
 for year, key in ((1820, '1820'), (1911, '1911')):
     s = slices.get(key)
     if not s:
@@ -254,16 +327,31 @@ expected = {
     1911: (2153, 394),
 }
 
+def bucket_for(year):
+    for b in buckets:
+        if b['from'] <= year <= b['to']:
+            return b
+    return None
+
+
+def year_seats(year):
+    if year in (1820, 1911):
+        return slices.get(str(year), {}).get('counties') or []
+    b = bucket_for(year)
+    A = chunks.get(b['id']) if b else None
+    return [s for s in (A.get('seats') or []) if active(s, year)] if A else []
+
+
+def year_polys(year):
+    b = bucket_for(year)
+    A = chunks.get(b['id']) if b else None
+    return [p for p in (A.get('prefPolys') or []) if active(p, year)] if A else []
+
+
 print('\nyear   activeSeats  activePrefPolys')
 for year, (exp_seats, exp_polys) in expected.items():
-    if year == 1820:
-        cs = slices['1820'].get('counties') or []
-    elif year == 1911:
-        cs = slices['1911'].get('counties') or []
-    else:
-        cs = [s for s in seats if active(s, year)]
-    cs = dedupe_seats(cs)
-    ps = [p for p in polys if active(p, year)]
+    cs = dedupe_seats(year_seats(year))
+    ps = year_polys(year)
     print('%-5d %11d %15d' % (year, len(cs), len(ps)))
     if len(cs) != exp_seats:
         err('%d active seats expected %d, got %d' % (year, exp_seats, len(cs)))
@@ -272,8 +360,8 @@ for year, (exp_seats, exp_polys) in expected.items():
 
 # This difference is the regression guard for "precision to the year": the
 # old benchmark-year implementation could never produce it.
-s742 = dedupe_seats([s for s in seats if active(s, 742)])
-s743 = dedupe_seats([s for s in seats if active(s, 743)])
+s742 = dedupe_seats(year_seats(742))
+s743 = dedupe_seats(year_seats(743))
 if len(s742) == len(s743):
     err('742 and 743 have the same seat count; annual filtering may be broken')
 

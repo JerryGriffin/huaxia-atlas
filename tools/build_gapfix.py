@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill blank land pockets between polities and write data/gapfix.js.
+"""Fill blank land pockets between polities and write data/gapfix/<period>.js.
 
 The upstream polity snapshots occasionally leave a real hole between two or
 more adjacent polygons (for example western Sichuan between Wei, Liu Bei,
@@ -17,7 +17,7 @@ merged into the target's geometry at runtime and is also fed into the
 culture-union build.
 
 Inputs:  .build/culture-input/phases.json and land.geojson
-Outputs: data/gapfix.js   (window.AtlasGapfix, keyed period -> "key@f")
+Outputs: data/gapfix/<period>.js   (window.AtlasGapfix[period], keyed "key@f")
 
 Run order for a full rebuild:
     node tools/export_culture_inputs.js .
@@ -150,11 +150,27 @@ def main():
             out.setdefault(phase["period"], {})["%s@%s" % (phase["key"], phase["f"])] = patches
             stats["phases"] += 1
 
-    path = root / "data" / "gapfix.js"
-    payload = "(function(){window.AtlasGapfix=" + json.dumps(out, ensure_ascii=False, separators=(",", ":")) + ";})();\n"
-    path.write_text(payload, encoding="utf-8")
-    print("空洞修补：%d 个分期、%d 处补片，累计 %.2f 平方度；写入 %s（%.2f MB），用时 %.1fs" % (
-        stats["phases"], stats["patches"], stats["area"], path, path.stat().st_size / 1e6, time.time() - started))
+    out_dir = root / "data" / "gapfix"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Old per-period files are removed so a deleted period cannot linger.
+    for old in out_dir.glob("*.js"):
+        old.unlink()
+    periods = sorted({phase["period"] for phase in phases})
+    total_bytes = 0
+    for period in periods:
+        recs = out.get(period, {})
+        payload = ("(function(){window.AtlasGapfix=window.AtlasGapfix||{};window.AtlasGapfix[" +
+                   json.dumps(period) + "]=" +
+                   json.dumps(recs, ensure_ascii=False, separators=(",", ":")) + ";})();\n")
+        path = out_dir / (period + ".js")
+        path.write_text(payload, encoding="utf-8")
+        total_bytes += len(payload.encode("utf-8"))
+    legacy = root / "data" / "gapfix.js"
+    if legacy.exists():
+        legacy.unlink()
+    print("空洞修补：%d 个分期、%d 处补片，累计 %.2f 平方度；写入 %s/*.js（%d 个分期，%.2f MB），用时 %.1fs" % (
+        stats["phases"], stats["patches"], stats["area"], out_dir, len(periods),
+        total_bytes / 1024 / 1024, time.time() - started))
     print("按目标角色：", dict(stats["by_role"]))
 
 
