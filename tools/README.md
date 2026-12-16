@@ -84,6 +84,7 @@ py tools/build_culture.py .
 |---|---|---|
 | `build_custom_polities.py` | `.build/hbm/` 中的 world_bc1000、world_bc500、world_2010 | `.build/out/custom_polities.json`（周代旧版单块轮廓与当代周边政权；周代部分随后被逐国数据覆盖） |
 | `build_preqin_polities.py` | 已生成的 `data/polities/zhanguo.js` 前 403 年诸国轮廓、`data/geo.js` 陆地 | 重写 `data/polities/xizhou.js`（2 期）、`chunqiu.js`（3 期）并替换 `zhanguo.js` 的前 475—前 404 阶段为逐国疆域与分期都邑 |
+| `validate_preqin.py` | `data/polities/xizhou.js`、`chunqiu.js`、`zhanguo.js` | 离线复核 23 个先秦阶段、都邑与所属政权的位置关系（容差 0.05°）及关键年份都城年代断言；失败非零退出 |
 | `build_polities.js` | `custom_polities.json`、`.build/jsm/*` | `data/polities/*.js`（22 个时期的分阶段政权、并立政权、周边、道/路/省轮廓） |
 | `export_culture_inputs.js` | `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js` | `.build/culture-input/`（分期政权/区域几何、陆地、台港澳现行轮廓） |
 | `build_gapfix.py` | `.build/culture-input/`（分期政权几何、陆地） | `data/gapfix/<period>.js`：修补全部源数据空洞（仅限盛清上限内）；按相邻关系择优归属中国境内成员（份额≥50%）或邻国；220 年川西、230 年北疆、1420 年哈密等空洞均补为连续领土 |
@@ -143,6 +144,8 @@ py tools/build_culture.py .
 `build_preqin_polities.py` 不依赖 `.build/hbm/`，只需已生成的 `data/polities/zhanguo.js`（其中含前 403 年秦、魏、赵、韩、齐、楚、燕、越、宋、鲁、郑、周、蜀、巴、中山、义渠等轮廓）与 `data/geo.js`。脚本把前 403 年轮廓分合、平滑缩放后得到更早阶段：秦取关中西部与河西、晋由韩赵魏与南阳合并、楚由江汉核心向外扩展、吴越由东南滨海轮廓拆分；再以都邑为中心补出卫、陈、蔡、曹、莒、邾、许、随、申、息、徐等次级封国，并按面积去重叠。结果写入 `xizhou.js`（西周前期 / 晚期）、`chunqiu.js`（春秋初期 / 中期 / 晚期），并以新的“战国初期（前 475—前 404）”阶段替换 `zhanguo.js` 的首段。各阶段自带 `places`（该阶段实际在位政权的都邑），页面优先采用阶段列表；`zhanguo.js` 前 403 年以后的阶段也补了各阶段都城，避免在战国早期标注咸阳、邯郸、大梁等后起都城。
 
 这些轮廓是**示意性复原**：前 403 年以前没有逐国连续边界数据，脚本的裁切、合并与都邑补点只能表达相对方位和大致范围，不等于逐段考订的封疆。页面中的“王畿 / 封国 / 采邑”“诸侯国”“方国”等用于区分统治形态：`main` 为周王畿或战国秦，`vassal` 为诸侯国，`rival` 为方国或并立政权，三类均进入文化圈并合；`neighbor` 仍只作域外参照。重新生成后需运行 `node tools/export_culture_inputs.js .`、`py tools/build_gapfix.py .` 与 `py tools/build_culture.py .` 更新 `data/gapfix/<period>.js` 与 `data/culture/<period>.js`。
+
+`ZG_CAP_BY_ERA` 的年代区间必须与阶段 `f`/`u` 一样使用负数年份。脚本已修正原先“正数 BCE 边界 + 负数阶段年”导致所有战国阶段一直取第一段都城的错误，并为前 225 年后的辽东燕增补襄平；春秋初期秦的轮廓比例与西周晚期一致。重新生成后运行 `py tools/validate_preqin.py .`，核对都邑均落在所属政权内并抽查都城年代切换。
 
 `validate_admin_data.py` 会检查：
 

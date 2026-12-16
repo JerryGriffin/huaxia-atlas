@@ -81,11 +81,14 @@ def main():
             problems.append("%s: expected %d phases, found %d" % (pid, n, got))
 
     # Every listed capital of an existing polity must lie on that polity.
+    # The royal domain is labelled with its role ("王畿"/"王室") rather than
+    # the polity name, so map those role labels back to the phase feature.
+    owner_alias = {"王畿": "周王畿", "王室": "周王室"}
     for pid, data in periods.items():
         for ph in data["phases"]:
             geoms = state_geoms(ph)
             for pl in ph.get("places", []):
-                owner = pl.get("t")
+                owner = owner_alias.get(pl.get("t"), pl.get("t"))
                 if owner not in geoms:
                     continue
                 dist = geoms[owner].distance(Point(*pl["xy"]))
@@ -109,8 +112,8 @@ def main():
             print(" -", line)
         return 1
     total = sum(len(data["phases"]) for data in periods.values())
-    print("PRE-QIN VALIDATION OK: %d phases; %d capital-year expectations; all capitals inside their states" % (
-        total, len(EXPECTED)))
+    print("PRE-QIN VALIDATION OK: %d phases; %d capital-year expectations; all capitals lie within %.2f deg of their states" % (
+        total, len(EXPECTED), CAPITAL_TOLERANCE))
     return 0
 
 
