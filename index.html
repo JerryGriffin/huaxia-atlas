@@ -54,6 +54,10 @@
           <span class="eyebrow" id="mapEyebrow">唐 · 天宝元年</span>
           <h1 id="mapHeading">大唐</h1>
           <p id="phaseCaption">展开州县，以观天下形势</p>
+          <nav class="drill-bar" id="drillBar" aria-label="逐层展开">
+            <button type="button" class="drill-back" id="drillBack" title="返回上一层（Backspace）" aria-label="返回上一层" disabled>‹</button>
+            <div class="drill-crumbs" id="drillCrumbs"></div>
+          </nav>
         </div>
 
         <div class="map-controls" role="group" aria-label="地图控制">
@@ -80,9 +84,9 @@
           <label class="layer-row"><input type="checkbox" data-layer="culture" checked><span class="layer-switch"></span><span class="layer-text"><b>华夏文化圈</b><small>境内历代政权与边疆区域</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="counties" checked><span class="layer-switch"></span><span class="layer-text"><b id="countyLayerTitle">县级政区</b><small id="countyLayerSub">CHGIS 可考县治，逐年过滤</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="prefectures" checked><span class="layer-switch"></span><span class="layer-text"><b id="prefLayerTitle">府州地块与界线</b><small id="prefLayerSub">CHGIS 历史多边形；无则留白</small></span></label>
-          <label class="layer-row"><input type="checkbox" data-layer="neighbors" checked><span class="layer-switch"></span><span class="layer-text"><b>周边政权</b><small>并立王朝与邻近诸国</small></span></label>
+          <label class="layer-row"><input type="checkbox" data-layer="neighbors" checked><span class="layer-switch"></span><span class="layer-text"><b>周边政权</b><small id="neighborLayerSub">只显示本期交流较多的邻近文明</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="rivers" checked><span class="layer-switch"></span><span class="layer-text"><b>河流水系</b><small>现代水系，仅作方位参照</small></span></label>
-          <p class="layer-note">地块只取 CHGIS 真实多边形；1911 为县级地块，其余年份为府州地块；县治为点，缺处留白。文化圈按时期并合全部境内领土后裁到陆地，不纳入周边其他政权。</p>
+          <p class="layer-note">地块只取 CHGIS 真实多边形；1911 为县级地块，其余年份为府州地块；县治为点，缺处留白。文化圈按时期并合全部境内领土后裁到陆地，不纳入周边其他政权。周边政权按本期交流范围筛选，南亚、北亚林中诸部、西亚、欧洲与海岛诸部不绘。</p>
         </div>
 
         <div class="map-status" id="mapStatus" hidden><span class="spinner"></span><span id="mapStatusText">舆图展开中</span></div>
@@ -197,6 +201,7 @@
           <p><strong>县级政区与府州地块</strong>：历史县治、府州多边形与 1911 年县级地块取自 CHGIS V6（哈佛大学费正清中国研究中心、复旦大学历史地理研究中心，2016）。县治点与府州多边形都带有起讫年，浏览器按当前年份逐年筛选；1820、1911 年另用 CHGIS 官方切片。本版已移除由县治点生成的泰森多边形（Voronoi）以及按最近县治合并出的“府州界线”：那是算法示意，不是历史边界。CHGIS 在 1350 年以后的府州多边形较完整，先秦至宋元仍存在缺环，图中一律有则绘、无则留白。1911 年存有官方县级多边形，经拓扑清理后在较近缩放级别作为**填色的县级地块**显示（缩小时先显示府州底块；页面可点击地块或县治点）；府州地块同样只使用有来源的多边形，不把空白处用算法补成地块。其余年份没有可靠的逐县地块，只显示县治点。民国 1912—1948 年暂无 CHGIS 逐年纪录，图层明确标注为 1911 年基准，不代表各年实际区划。</p>
           <p><strong>现代县级政区</strong>（1949年后）使用 DataV.GeoAtlas 现行区划数据（经 tsycstang/china_geojson），并补充台湾地区2010年县市界（LuLuSaBee/TW-County-GeoJson）及香港、澳门。民国时期暂以1911年县治与县级地块为基准，不代表1912—1948年间实际变化。</p>
           <p>自然地理底图（陆地、河流、湖泊）来自 Natural Earth（公有领域）。底图按 Natural Earth 的洲别只保留<strong>欧洲与亚洲</strong>，沿大陆轮廓裁剪，不再用经纬度矩形硬切；欧洲与亚洲之间以虚线标出乌拉尔山脉—里海—大高加索—黑海—土耳其海峡的欧亚分界。河流为现代水系，仅作方位参照。</p>
+          <p><strong>周边政权筛选：</strong>“周边政权”图层只显示与当前朝代交流较多的邻近文明，按西域、大漠、东北、东南亚、青藏、岭南六个方向人工审定；例如唐只显示西域、大漠、东北，明只显示东南亚。南亚（印度诸邦、狮子国等）、北亚林中诸部与通古斯诸部、西亚大食/波斯、欧洲莫斯科大公国、海岛流求/夷洲等不参与绘制，也就不再出现在标签和点击命中中。数据文件仍保留全部邻居，筛选配置在 <code>data/neighbor-scope.js</code>；图层小字会显示本期的实际方向。</p>
         </section>
         <section>
           <h3>三、文化圈</h3>
@@ -217,7 +222,7 @@
             <li>历史地理校核参考：谭其骧主编《中国历史地图集》；帝王纪年参考《中国历史纪年表》及正史本纪。逐条改错、跨图层核对与局限见 <a href="docs/DATA_REVIEW.md" target="_blank" rel="noreferrer">docs/DATA_REVIEW.md</a>。</li>
           </ul>
           <p class="source-warn"><b>重要：</b>本项目包含由 CHGIS V6 派生的历史县治点、府治点、府州多边形与1911年县级地块。这些内容<strong>仅限学习、研究与非商业展示</strong>，不得再分发、转售或用于商业产品。如拟公开发布本项目，请先移除 CHGIS 衍生数据，并向哈佛 Dataverse 获取相应授权。历史政权轮廓来自第三方项目，仍是概略复原；CHGIS 数据本身也有时代与地域缺环，本图不能宣称逐段边界已获史料完全证实，不构成任何现实边界主张或法律依据。</p>
-          <p class="source-license">本项目原创代码与整理数据按 GPL-3.0 发布；CHGIS 衍生部分不适用 GPL-3.0，按上述学术使用条款保留。版本 v1.9 · 2026-12。当前时间轴暂设截止 1911 年，民国、当代数据保留但未启用。</p>
+          <p class="source-license">本项目原创代码与整理数据按 GPL-3.0 发布；CHGIS 衍生部分不适用 GPL-3.0，按上述学术使用条款保留。版本 v1.10 · 2026-12。当前时间轴暂设截止 1911 年，民国、当代数据保留但未启用。</p>
         </section>
       </div>
     </div>
@@ -238,6 +243,7 @@
   <script src="data/geo.js"></script>
   <script src="data/culture.js"></script>
   <script src="data/gapfix.js"></script>
+  <script src="data/neighbor-scope.js"></script>
   <script src="data/rulers-base.js"></script>
   <script src="data/rulers-pre.js"></script>
   <script src="data/rulers-imperial-a.js"></script>

@@ -97,6 +97,13 @@
   check(find(A.state.phase, 'main', '汉')._baseColor === C.regimes.han, 'Han uses the Han colour');
   await go(140);
   check(find(A.state.phase, 'main', '东汉')._baseColor === C.regimes.han, 'Eastern Han reuses the Han colour');
+  await go(920);
+  const houliang = find(A.state.phase, 'main', '后梁');
+  const houliangCard = Array.prototype.slice.call(document.querySelectorAll('.regime-card')).filter(function (c) {
+    return c.querySelector('.regime-name').textContent === '后梁';
+  })[0];
+  check(houliang && houliangCard && houliangCard.style.getPropertyValue('--rc').toLowerCase() === houliang._baseColor.toLowerCase(),
+    'a Wudai main regime card reuses the same colour as its map polygon');
   await go(190);
   const lateMains = A.state.phase.po.filter(function (f) { return f.r === 'main'; });
   check(new Set(lateMains.map(function (f) { return f._baseColor; })).size > 1,
