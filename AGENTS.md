@@ -4,4 +4,5 @@
 - **同步前验证**：至少运行 `node --check assets/js/app.js data/config.js data/culture.js` 和相应测试（`tools/annual_smoke.js`、`tools/culture_smoke.js`，经 `tools/cdp_run.js` 在真实 Chrome 中执行）。改动文化圈几何时运行 `node tools/export_culture_inputs.js .` 与 `py tools/build_culture.py .` 重新生成 `data/culture.js`，并同步 README/预览图。
 - **不入库**：`.build/`、`node_modules/`、`*.log`、临时探针和浏览器 profile。
 - **当前时间轴暂设截止 1911 年**：由 `data/config.js` 的 `year.max` 控制；页面自动过滤 1912 年后的时期，但民国、当代的数据、年表和文化圈仍保留。恢复到当代时把 `year.max` 改回 `2026`，并同步文档与预览图。
-- **文化圈规则**：`main` / `rival` / `protectorate` 按完整领土并合，不设盛清上限，只排除 `neighbor` 类外部政权及 `tools/build_culture.py` 中 `EXCLUDED_MEMBER_NAMES` 列出的名义羁縻域外政权（如中天竺）；几何最后裁到 Natural Earth 陆地。
+- **文化圈规则**：`main` / `vassal` / `rival` / `protectorate` 按完整领土并合，不设盛清上限，只排除 `neighbor` 类外部政权及 `tools/build_culture.py` 中 `EXCLUDED_MEMBER_NAMES` 列出的名义羁縻域外政权（如中天竺）；几何最后裁到 Natural Earth 陆地。
+- **空洞修补**：源数据中相邻政权多边形围合出的空白陆地由 `tools/build_gapfix.py` 生成 `data/gapfix.js`，运行期并入目标政权；修改政区数据后顺序执行 `node tools/export_culture_inputs.js .`、`py tools/build_gapfix.py .`、`py tools/build_culture.py .` 并用 `py tools/validate_gapfix.py .` 复查。新的区块修补目标选择规则见脚本说明，不要用泰森多边形补点生面。

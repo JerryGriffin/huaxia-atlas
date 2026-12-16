@@ -25,12 +25,14 @@ keeps them off the sea; storing a second copy of every region line here would
 balloon the payload without any visual benefit.
 
 Only the Python standard library plus shapely is required.  Run it after
-exporting the source polygons:
+exporting the source polygons and generating the gap-repair patches:
 
     node tools/export_culture_inputs.js .
+    python tools/build_gapfix.py .
     python tools/build_culture.py .
 
-The output is data/culture.js.  The browser only consumes that file.
+The output is data/culture.js.  Gap patches assigned to Chinese members are
+included in the union; patches assigned only to neighbours stay outside it.
 """
 from __future__ import annotations
 
@@ -43,7 +45,7 @@ from shapely import set_precision
 from shapely.geometry import Polygon, shape
 from shapely.ops import unary_union
 
-ROLES = {"main", "rival", "protectorate"}
+ROLES = {"main", "vassal", "rival", "protectorate"}
 # A few foreign kingdoms appear in the source with role "protectorate" because
 # a Chinese court once granted them a nominal title, but they are not Chinese
 # territory.  Keep them out of the territorial cultural sphere.
@@ -129,6 +131,16 @@ def main():
     phases = src["phases"]
     land = unary_union([shape(f["geometry"]).buffer(0) for f in land_fc["features"]])
 
+    # Gap-repair patches (resources/gapfix.js) are part of the effective polity
+    # geometry the browser renders, so any patch assigned to a Chinese member
+    # must also enter the dissolved cultural sphere.
+    gapfix_path = root / "data" / "gapfix.js"
+    gapfix = {}
+    if gapfix_path.exists():
+        text = gapfix_path.read_text(encoding="utf-8")
+        gapfix = json.loads(text[text.index("=") + 1:text.rindex(";})();")])
+        print("空洞修补补片:", sum(len(v) for p in gapfix.values() for v in p.values()), "个")
+
     # Taiwan, Hong Kong and Macau are absent from the PRC main polity polygon
     # in the source, but present in the modern county layer.  They are part of
     # the contemporary cultural sphere, so merge their real outlines in.
@@ -144,6 +156,7 @@ def main():
     total = 0
     for phase in phases:
         period_id = phase["period"]
+        phase_key = "%s@%s" % (phase["key"], phase["f"])
         selected = []
         for f in phase.get("po", []):
             if f.get("n") in EXCLUDED_MEMBER_NAMES:
@@ -152,6 +165,11 @@ def main():
                 g = as_shape(f.get("g"))
                 if g is not None:
                     selected.append((f, g.buffer(0)))
+        for patch in gapfix.get(period_id, {}).get(phase_key, []):
+            if patch.get("r") in ROLES:
+                g = as_shape(patch.get("g"))
+                if g is not None and not g.is_empty:
+                    selected.append((patch, g.buffer(0)))
         if not selected:
             continue
         unioned = unary_union([g for _, g in selected])
@@ -174,7 +192,7 @@ def main():
         if culture_geom is None or culture_geom.is_empty or not culture_geom.is_valid:
             raise SystemExit("文化圈几何无效：" + phase["period"] + " " + str(phase["key"]))
 
-        key = "%s@%s" % (phase["key"], phase["f"])
+        key = phase_key
         members = []
         seen = set()
         for f, g in selected:

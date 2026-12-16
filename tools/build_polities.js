@@ -63,7 +63,10 @@ function writePeriod(id,phases){
 }
 
 const P={};
-P.zhanguo=[customPhase('pre','zhanguo_pre',-475,-404,'前 475 — 前 404 · 战国前夜：晋室犹存，田氏未代齐，列国兼并方启'),...pick('zhanguo',-403,-221)];
+// The detailed pre-Qin vassal-state phases are written afterwards by
+// tools/build_preqin_polities.py; this line only keeps the legacy rebuild
+// path free of the obsolete label.
+P.zhanguo=[customPhase('pre','zhanguo_pre',-475,-404,'前 475 — 前 404 · 战国初期：越灭吴，晋室犹存，田氏专齐'),...pick('zhanguo',-403,-221)];
 P.qin=pick('qin',-221,-207);
 P.chuhan=[mkPhase(-206,-206,'s_qin_d','前 206 · 戏下分封：项羽分封十八诸侯，刘邦王巴蜀汉中'),mkPhase(-205,-205,'s_qin_206','前 205 · 还定三秦：刘邦东出，楚汉战争全面爆发'),mkPhase(-204,-203,'s_qin_chuhan','前 204 — 前 203 · 楚汉相持：荥阳成皋拉锯，韩信破赵下齐'),...[]];
 P.xihan=pick('xihan',-202,8);

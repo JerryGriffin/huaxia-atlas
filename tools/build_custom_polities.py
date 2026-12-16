@@ -3,7 +3,8 @@
 Build custom polity snapshots for:
   - Western Zhou (world_bc1000)
   - Spring and Autumn (world_bc500)
-  - Eve of the Warring States (world_bc500)
+  - Early Warring States (world_bc500; legacy fallback, later replaced by
+    tools/build_preqin_polities.py)
   - Contemporary China's neighbourhood (world_2010)
 
 Inputs (not bundled): .build/hbm/world_bc1000.geojson, world_bc500.geojson, world_2010.geojson
@@ -127,9 +128,10 @@ res['xizhou'] = build_early('bc1000', {
 merge_main(res['xizhou'], '西周')
 
 # Spring and Autumn
-res['chunqiu'] = build_early('bc500', {'Zhou states': ('东周诸侯', 'main', '#8b6a3e')}, early_neighbors)
-# Eve of the Warring States (-475..-404)
-res['zhanguo_pre'] = build_early('bc500', {'Zhou states': ('战国前夜 · 诸侯', 'main', '#8b6a3e')}, early_neighbors)
+res['chunqiu'] = build_early('bc500', {'Zhou states': ('东周王室', 'main', '#8b6a3e')}, early_neighbors)
+# Early Warring States (-475..-404); a legacy single-polygon fallback.
+# tools/build_preqin_polities.py replaces it with per-state territory phases.
+res['zhanguo_pre'] = build_early('bc500', {'Zhou states': ('战国初期 · 诸侯', 'main', '#8b6a3e')}, early_neighbors)
 
 # Contemporary neighbourhood (world_2010)
 cn_names = {

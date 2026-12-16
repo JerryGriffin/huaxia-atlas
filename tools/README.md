@@ -63,16 +63,18 @@ mapshaper 的 `clean` 会去除重复几何与碎片、修复重叠；`build_cou
 ```powershell
 py tools/build_custom_polities.py .
 node tools/build_polities.js .
+py tools/build_preqin_polities.py .
 py tools/build_counties.py .
 py tools/validate_admin_data.py .
 py tools/build_modern.py .
 node tools/patch_modern.js .
 py tools/build_geo.py .
 node tools/export_culture_inputs.js .
+py tools/build_gapfix.py .
 py tools/build_culture.py .
 ```
 
-`build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。
+`build_gapfix.py` 与 `build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它们只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。顺序必须是先 `build_gapfix.py` 再 `build_culture.py`：已归属到中国境内政权的空洞补片也要并入文化圈几何。
 
 > **不要再用泰森多边形补县界或府州界。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除；`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）也一并废弃。`build_counties.py` 现在输出：逐年 CHGIS 县治点、府州多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
 
@@ -80,10 +82,13 @@ py tools/build_culture.py .
 
 | 脚本 | 输入 | 输出 |
 |---|---|---|
-| `build_custom_polities.py` | `.build/hbm/` 中的 world_bc1000、world_bc500、world_2010 | `.build/out/custom_polities.json`（西周、春秋、战国前夜、当代周边政权） |
+| `build_custom_polities.py` | `.build/hbm/` 中的 world_bc1000、world_bc500、world_2010 | `.build/out/custom_polities.json`（周代旧版单块轮廓与当代周边政权；周代部分随后被逐国数据覆盖） |
+| `build_preqin_polities.py` | 已生成的 `data/polities/zhanguo.js` 前 403 年诸国轮廓、`data/geo.js` 陆地 | 重写 `data/polities/xizhou.js`（2 期）、`chunqiu.js`（3 期）并替换 `zhanguo.js` 的前 475—前 404 阶段为逐国疆域与分期都邑 |
 | `build_polities.js` | `custom_polities.json`、`.build/jsm/*` | `data/polities/*.js`（22 个时期的分阶段政权、并立政权、周边、道/路/省轮廓） |
 | `export_culture_inputs.js` | `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js` | `.build/culture-input/`（分期政权/区域几何、陆地、台港澳现行轮廓） |
-| `build_culture.py` | `.build/culture-input/` | `data/culture.js`（逐分期并合中国境内政权的完整领土、裁到陆地的文化圈几何与成员） |
+| `build_gapfix.py` | `.build/culture-input/`（分期政权几何、陆地） | `data/gapfix.js`：修补全部源数据空洞（仅限盛清上限内）；按相邻关系择优归属中国境内成员（份额≥50%）或邻国；220 年川西、230 年北疆、1420 年哈密等空洞均补为连续领土 |
+| `build_culture.py` | `.build/culture-input/` 与 `data/gapfix.js` | `data/culture.js`（逐分期并合中国境内政权的完整领土与已补空洞、裁到陆地的文化圈几何与成员） |
+| `validate_gapfix.py` | 分期输入、`data/gapfix.js` | 控制台校验补片索引、几何、残留空洞与回归点；失败非零退出 |
 | `build_counties.py` | `.build/raw/` 的 CHGIS 时间序列、1820/1911 官方切片与 `.build/ref/` 清理后的 1911 多边形 | `data/counties/annual.js`（逐年县治/府州）与 `data/counties/parcels-1911.js`（县级地块） |
 | `validate_admin_data.py` | 已生成的 `annual.js` 与 `parcels-1911.js` | 控制台校验报告；失败时非零退出 |
 | `build_modern.py` | DataV `County_Level`、`Provinces`，台湾 2010 县市 | `data/counties/modern.js` |
@@ -113,10 +118,23 @@ py tools/build_culture.py .
 
 `data/culture.js` 的 `window.AtlasCulture[periodId]` 按 `phase.key + '@' + phase.f` 分期保存：
 
-- `g`：当期文化圈的 `Polygon/MultiPolygon`，已在构建期并合、去碎屑、填微小孔洞、简化、按 0.001° 输出网格做精度归约（`valid_output`），并裁到 Natural Earth 陆地。**不设盛清上限**：主王朝、并立政权、都护/羁縻与都司卫所成员按各自完整领土计入（唐安西/北庭/黑水、吐蕃、南诏，明交趾布政司等均保留）；日本、朝鲜、越南、印度、波斯等仅以 `neighbor` 角色出现的周边政权不参与求并。源数据中个别仅有朝贡/羁縻名义的域外政权（如唐代“中天竺”）在构建时按名称排除，防止其被误当作领土。
+- `g`：当期文化圈的 `Polygon/MultiPolygon`，已在构建期并合、去碎屑、填微小孔洞、简化、按 0.001° 输出网格做精度归约（`valid_output`），并裁到 Natural Earth 陆地。**不设盛清上限**：王室 / 主王朝、诸侯国、并立政权、都护/羁縻与都司卫所成员按各自完整领土计入（先秦王畿与各封国、唐安西/北庭/黑水、吐蕃、南诏，明交趾布政司等均保留）；日本、朝鲜、越南、印度、波斯等仅以 `neighbor` 角色出现的周边政权不参与求并。源数据中个别仅有朝贡/羁縻名义的域外政权（如唐代“中天竺”）在构建时按名称排除，防止其被误当作领土。
 - `m`：提供可见面积的成员名称列表（去重；主王朝总会保留）。完全落在陆地掩膜之外的成员不进入 `g` 也不进入 `m`；明交趾布政司现在正常进入。中华人民共和国另有台湾、香港、澳门现行轮廓参与求并，再统一裁到陆地；台湾地区可保留在 `g` 中，香港、澳门极小、低于 1:50m 陆地掩膜分辨率，最终由现代县级图层呈现。`m` 只保留「中华人民共和国」一个文化单元。
 - 浏览器只用这个文件绘制一个合成外缘；各期原始 `rg` 仍留在 `data/polities/*.js` 中供标注与点击，画高级政区线时按陆地与文化圈做裁剪。
 - 如需把某个并立政权或名义羁縻也视为域外而排除，把其名称加入 `build_culture.py` 的 `EXCLUDED_MEMBER_NAMES` 后重新运行构建；只改阈值/名单无需改页面代码。
+- `build_culture.py` 会读入 `data/gapfix.js` 中归属 `main/vassal/rival/protectorate` 的补片一并求并；归属 `neighbor` 的补片只用于底图填色，不计入文化圈。
+
+`data/gapfix.js` 的 `window.AtlasGapfix[periodId]["key@f"]` 保存分期空洞补片：
+
+- 每项含 `i`（目标特征索引）、`n`（目标名称）、`r`（目标角色）与 `g`（`MultiPolygon` 补片）。运行期在 `preparePhase` 之前把补片并入目标政权的原始 `g` 并整体准备，所以填色、点击、悬浮和标注天然连续，不产生第二套地块或重复标签。
+- 生成算法只取**所有政权并集在陆地范围内的内环空洞**，先把空洞裁到盛清上限内（域外空洞不动），再按补片与周边政权的共享边界长度归属：中国境内角色（`main/vassal/rival/protectorate`）的共享份额达到全体最大值 50% 时优先归它，否则归共享边界最长的邻国。面积低于 0.02 平方度的微碎片忽略；最终几何按 0.0001° 网格做 `valid_output` 精度归约。
+- 重建后运行 `py tools/validate_gapfix.py .` 复查：所有补片索引/名称/角色匹配、几何有效，盛清上限内面积 ≥0.06 平方度的原空洞应全部消失（当前 1,919 处补片、221 个分期，复查 0 残留），并抽查 220 年川西、230 年北疆与 1420 年哈密回归点。
+
+### 先秦逐国疆域（v1.6）
+
+`build_preqin_polities.py` 不依赖 `.build/hbm/`，只需已生成的 `data/polities/zhanguo.js`（其中含前 403 年秦、魏、赵、韩、齐、楚、燕、越、宋、鲁、郑、周、蜀、巴、中山、义渠等轮廓）与 `data/geo.js`。脚本把前 403 年轮廓分合、平滑缩放后得到更早阶段：秦取关中西部与河西、晋由韩赵魏与南阳合并、楚由江汉核心向外扩展、吴越由东南滨海轮廓拆分；再以都邑为中心补出卫、陈、蔡、曹、莒、邾、许、随、申、息、徐等次级封国，并按面积去重叠。结果写入 `xizhou.js`（西周前期 / 晚期）、`chunqiu.js`（春秋初期 / 中期 / 晚期），并以新的“战国初期（前 475—前 404）”阶段替换 `zhanguo.js` 的首段。各阶段自带 `places`（该阶段实际在位政权的都邑），页面优先采用阶段列表；`zhanguo.js` 前 403 年以后的阶段也补了各阶段都城，避免在战国早期标注咸阳、邯郸、大梁等后起都城。
+
+这些轮廓是**示意性复原**：前 403 年以前没有逐国连续边界数据，脚本的裁切、合并与都邑补点只能表达相对方位和大致范围，不等于逐段考订的封疆。页面中的“王畿 / 封国 / 采邑”“诸侯国”“方国”等用于区分统治形态：`main` 为周王畿或战国秦，`vassal` 为诸侯国，`rival` 为方国或并立政权，三类均进入文化圈并合；`neighbor` 仍只作域外参照。重新生成后需运行 `node tools/export_culture_inputs.js .` 与 `py tools/build_culture.py .` 更新 `data/culture.js`。
 
 `validate_admin_data.py` 会检查：
 

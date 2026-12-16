@@ -49,11 +49,13 @@
     });
   });
   check(Object.keys(store).length === 22, '22 periods have culture data (including dormant ones)');
-  check(records === 230, '230 phase-level culture records exist');
+  check(records === 233, '233 phase-level culture records exist');
 
   const YMAX = window.AtlasConfig.year.max;
   const samples = [
-    [-1000, ['西周'], 'Western Zhou'],
+    [-1000, ['周王畿', '齐', '晋', '楚', '秦', '卫', '宋'], 'Western Zhou individual fiefs'],
+    [-600, ['周王室', '晋', '齐', '楚', '秦', '吴', '越'], 'Spring and Autumn individual states'],
+    [-450, ['秦', '晋', '齐', '楚', '燕', '越', '中山'], 'early Warring States states'],
     [649, ['唐', '安西都护府'], 'Tang 649 (foreign 中天竺 excluded)'],
     [742, ['唐', '吐蕃', '南诏', '安西都护府'], 'Tang + Tibet + Nanzhao + Anxi'],
     [1078, ['宋', '辽', '西夏', '大理'], 'Song + Liao + Western Xia + Dali'],
@@ -82,6 +84,30 @@
   await A.setYear(1420); await sleep(80);
   const mingCul = A.state.phase.cul && A.state.phase.cul.g;
   check(!!mingCul && contains(105.85, 21.03, mingCul), 'full territory: Ming cultural sphere includes Jiaozhi/Hanoi');
+
+  // Hole-repair patches: previously blank western Sichuan (220/230), northern
+  // Xinjiang (230) and the Hami corridor (1420) must belong to a visible polity.
+  function hasFeatureAt(phase, name, lon, lat) {
+    const f = phase.po.find(function (x) { return x.n === name; });
+    return !!(f && f.g && contains(lon, lat, f.g));
+  }
+  await A.setYear(220); await sleep(80);
+  check(hasFeatureAt(A.state.phase, '刘备', 102, 32), 'gap repair 220: Liu Bei covers the former western Sichuan blank');
+  await A.setYear(230); await sleep(80);
+  check(hasFeatureAt(A.state.phase, '蜀汉', 102, 32), 'gap repair 230: Shu Han covers the same western Sichuan area');
+  check(hasFeatureAt(A.state.phase, '西域长史府', 90, 44.5), 'gap repair 230: Protectorate of the Western Regions covers the northern Xinjiang pocket');
+  await A.setYear(1420); await sleep(80);
+  check(hasFeatureAt(A.state.phase, '哈密卫', 91, 40), 'gap repair 1420: Hami Guard covers the corridor pocket near 91E/40N');
+
+  // Pre-Qin phases must use individual state polygons and standard period
+  // wording, not the retired single-blob / “战国前夜” version.
+  await A.setYear(-600); await sleep(80);
+  check(A.state.period.id === 'chunqiu' && A.state.phase.po.length >= 20, 'Spring and Autumn phase has individual state features');
+  check(A.state.phase.po.some(function (f) { return f.r === 'vassal' && f.n === '晋'; }), 'Spring and Autumn marks vassal polities with the vassal role');
+  await A.setYear(-450); await sleep(80);
+  check(A.state.period.id === 'zhanguo' && A.state.phase.po.some(function (f) { return f.n === '晋'; }), 'early Warring States phase still shows Jin');
+  check(!/战国前夜/.test(A.state.phase.cap), 'pre-Qin captions do not use 战国前夜');
+  check(A.state.phase.places.some(function (p) { return p.n === '雍'; }), 'early Warring States phase uses its period-appropriate Qin capital');
 
   // Moving off and on again must not throw and must keep the culture feature.
   const layerBox = document.querySelector('input[data-layer="culture"]');

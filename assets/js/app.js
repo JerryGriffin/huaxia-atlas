@@ -41,9 +41,10 @@
     wudai: ['houliang', 'houtang', 'houjin', 'houhan', 'houzhou'], beisong: ['beisong'], nansong: ['nansong'], yuan: ['yuan'],
     ming: ['ming'], qing: ['qing'], roc: ['roc'], prc: ['prc']
   };
-  const ROLE_LABELS = { main: '王朝', rival: '并立政权', protectorate: '羁縻 · 都护', neighbor: '周边政权' };
+  const ROLE_LABELS = { main: '王朝', vassal: '诸侯国', rival: '并立政权', protectorate: '羁縻 · 都护', neighbor: '周边政权' };
   const KIND_LABELS = { dynasty: '王朝', kingdom: '并立政权', republic: '共和政权', puppet: '傀儡政权' };
   const EAST_BOUNDS = [72, 8, 143, 54];
+  const EURASIA_BOUNDS = [-32, -15, 191, 86];
   const ERA_BAND_BASE_TICKS = [[-1000, '前1000年'], [-500, '前500年'], [1, '公元元年'], [500, '500'], [1000, '1000'], [1500, '1500'], [2000, '2000']];
 
   CFG.periods.forEach(function (p) { if (p.focus === undefined) p.focus = FOCUS[p.id] || p.from; });
@@ -60,7 +61,7 @@
     activeRegimes: [], primary: null, hover: null, selected: null,
     dragging: false, playing: false, speed: 1, reqSeq: 0, playPos: 0, playRaf: 0, playLast: 0,
     layers: { culture: true, counties: true, prefectures: true, neighbors: true, rivers: true },
-    view: { cx: 0, cy: 0, scale: 0 }, viewW: 0, viewH: 0, dpr: 1, refScale: 1, fitTarget: null, autoView: true,
+    view: { cx: 0, cy: 0, scale: 0 }, viewW: 0, viewH: 0, dpr: 1, refScale: 1, minScale: 0, fitTarget: null, autoView: true,
     anim: null, w: 0, h: 0, drag: null, pointer: { x: 0, y: 0 }, hoverRaf: 0, drawRaf: 0,
     geoPrepared: false, loaded: false
   };
@@ -123,27 +124,168 @@
     return PALETTE[h % PALETTE.length];
   }
 
+  /* ---------------- political colour scheme ---------------- */
+  // data/colors.js is the single source of truth for regime colours.  Features
+  // are colourised once per phase: main/rival features keep one stable colour
+  // for their whole identity, while protectorates inherit their suzerain's
+  // colour and are lightened according to the strength of control.
+  const COLOR = window.AtlasColors || {};
+  const COLOR_LEVELS = COLOR.levels || {};
+  const COLOR_CONTROL_BY_NAME = COLOR.controlByName || {};
+  const COLOR_CONTROL_RULES = COLOR.controlRules || [];
+  const COLOR_JIMI_RULES = COLOR.jimiTitleRules || [];
+  const COLOR_REGIMES = COLOR.regimes || {};
+  const COLOR_IDENTITY = COLOR.identity || {};
+  const COLOR_PAPER = COLOR.paper || '#f1e9d8';
+  const colorTokenCache = Object.create(null);
+  const NEUTRAL_CELL_COLOR = '#8e816c';
+
+  function colorToken(periodId, name) {
+    const key = periodId + '|' + name;
+    return Object.prototype.hasOwnProperty.call(COLOR_IDENTITY, key) ? COLOR_IDENTITY[key] : key;
+  }
+  function colorForToken(token, fallback) {
+    if (Object.prototype.hasOwnProperty.call(COLOR_REGIMES, token)) return COLOR_REGIMES[token];
+    if (!colorTokenCache[token]) {
+      colorTokenCache[token] = /^#[0-9a-fA-F]{6}$/.test(fallback || '') ? fallback : fallbackColor(token);
+    }
+    return colorTokenCache[token];
+  }
+  function mixHex(a, b, t) {
+    const ca = hexToRgb(a), cb = hexToRgb(b);
+    const f = clamp(Number(t) || 0, 0, 1);
+    return '#' + [0, 1, 2].map(function (i) {
+      return Math.round(ca[i] + (cb[i] - ca[i]) * f).toString(16).padStart(2, '0');
+    }).join('');
+  }
+  function lightenRegimeColor(hex, amount) { return mixHex(hex, COLOR_PAPER, amount); }
+  function controlLevelFor(f) {
+    const name = f.n || '';
+    if (Object.prototype.hasOwnProperty.call(COLOR_CONTROL_BY_NAME, name)) return COLOR_CONTROL_BY_NAME[name];
+    const hay = name + ' ' + (f.k || '');
+    for (let i = 0; i < COLOR_CONTROL_RULES.length; i++) {
+      if (COLOR_CONTROL_RULES[i].re.test(hay)) return COLOR_CONTROL_RULES[i].level;
+    }
+    return 'medium';
+  }
+  function jimiLevelForCell(f) {
+    const hay = (f.n || '') + ' ' + (f.k || '');
+    for (let i = 0; i < COLOR_JIMI_RULES.length; i++) {
+      if (COLOR_JIMI_RULES[i].re.test(hay)) return COLOR_JIMI_RULES[i].level;
+    }
+    return null;
+  }
+  function levelOrder(level) {
+    const lv = COLOR_LEVELS[level];
+    return lv && typeof lv.order === 'number' ? lv.order : 0;
+  }
+  function levelLighten(level) {
+    const lv = COLOR_LEVELS[level];
+    return lv && typeof lv.lighten === 'number' ? lv.lighten : 0.4;
+  }
+  function levelLabel(level) {
+    const lv = COLOR_LEVELS[level];
+    return lv ? lv.label : '';
+  }
+  function rulerCardColor(reg) {
+    const ids = COLOR.rulerIdentity || {};
+    const token = reg && (ids[reg.id] || (reg.name && ids[reg.name]));
+    return token && COLOR_REGIMES[token] ? COLOR_REGIMES[token] : ((reg && reg.color) || '#b8862b');
+  }
+  function colorizePhase(phase, period) {
+    if (!phase || phase._colorized) return phase;
+    const main = phase.po.filter(function (f) { return f.r === 'main'; })[0];
+    const mainBase = main
+      ? colorForToken(colorToken(period.id, main.n), main.t || period.tint)
+      : (period.tint || '#b8862b');
+    phase._mainColor = mainBase;
+    phase.po.forEach(function (f) {
+      const role = f.r || 'neighbor';
+      if (role === 'neighbor') return;
+      if (role === 'protectorate') {
+        f._colorToken = 'suzerain:' + (main ? main.n : period.id);
+        f._baseColor = mainBase;
+        f._controlLevel = controlLevelFor(f);
+        f._fillColor = lightenRegimeColor(mainBase, levelLighten(f._controlLevel));
+        f._jimi = true;
+      } else {
+        f._colorToken = colorToken(period.id, f.n);
+        f._baseColor = role === 'main'
+          ? mainBase
+          : colorForToken(f._colorToken, f.t || fallbackColor(f.n || ''));
+        f._controlLevel = 'direct';
+        f._fillColor = f._baseColor;
+        f._jimi = false;
+      }
+    });
+    phase._colorized = true;
+    return phase;
+  }
+  function polityPaint(f, period) {
+    const role = f.r || 'neighbor';
+    const base = f._baseColor || f.t || period.tint || '#b8862b';
+    if (role === 'neighbor') {
+      return { fill: 'rgba(124,137,121,1)', alpha: period.id === 'prc' ? 0.27 : 0.24, stroke: 'rgba(49,59,53,.23)', lw: 0.8, dash: null };
+    }
+    if (role === 'protectorate') {
+      return {
+        fill: f._fillColor || lightenRegimeColor(base, levelLighten(f._controlLevel || 'medium')),
+        alpha: 0.88, stroke: rgba(base, 0.55), lw: 1.0, dash: [4, 3]
+      };
+    }
+    if (role === 'vassal') {
+      return { fill: base, alpha: 0.7, stroke: 'rgba(38,44,38,.58)', lw: 1.15, dash: null };
+    }
+    if (role === 'rival') {
+      return { fill: base, alpha: 0.73, stroke: 'rgba(38,44,38,.52)', lw: 1.15, dash: null };
+    }
+    return { fill: base, alpha: period.id === 'prc' ? 0.58 : 0.84, stroke: 'rgba(31,39,33,.62)', lw: 1.35, dash: null };
+  }
+
   /* ---------------- projection ---------------- */
+  // Equal Earth, centred on the middle of Europe+Asia.  The previous Albers
+  // conic was tuned for China (central meridian 105E); once the basemap spans
+  // Europe to Chukotka, it rotated and squeezed Europe badly.  Equal Earth is
+  // equal-area, keeps both ends of Eurasia recognisable, and still looks normal
+  // for the China-focused views.  The inverse is solved numerically (only used
+  // for hover/hit-testing and the scale bar).
   const D2R = Math.PI / 180;
-  const ALBERS = (function () {
-    const phi1 = 25 * D2R, phi2 = 47 * D2R, phi0 = 0, lam0 = 105 * D2R;
-    const n = 0.5 * (Math.sin(phi1) + Math.sin(phi2));
-    const C = Math.cos(phi1) * Math.cos(phi1) + 2 * n * Math.sin(phi1);
-    const rho0 = Math.sqrt(C - 2 * n * Math.sin(phi0)) / n;
-    return { n: n, C: C, rho0: rho0, lam0: lam0 };
+  const R2D = 180 / Math.PI;
+  const EE = (function () {
+    return {
+      lon0: 80 * D2R,
+      A1: 1.340264, A2: -0.081106, A3: 0.000893, A4: 0.003796,
+      m: Math.sqrt(3) / 2
+    };
   })();
   function project(lon, lat) {
-    const phi = clamp(lat, -85, 85) * D2R, lam = lon * D2R;
-    const rho = Math.sqrt(Math.max(0, ALBERS.C - 2 * ALBERS.n * Math.sin(phi))) / ALBERS.n;
-    const th = ALBERS.n * (lam - ALBERS.lam0);
-    return [rho * Math.sin(th), ALBERS.rho0 - rho * Math.cos(th)];
+    const phi = clamp(lat, -90, 90) * D2R;
+    let lam = lon * D2R - EE.lon0;
+    lam = ((lam + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    const th = Math.asin(clamp(EE.m * Math.sin(phi), -1, 1));
+    const th2 = th * th, th6 = th2 * th2 * th2;
+    const x = 2 * Math.sqrt(3) * lam * Math.cos(th) /
+      (3 * (EE.A1 + 3 * EE.A2 * th2 + th6 * (7 * EE.A3 + 9 * EE.A4 * th2)));
+    const y = th * (EE.A1 + EE.A2 * th2 + th6 * (EE.A3 + EE.A4 * th2));
+    return [x, y];
   }
   function unproject(x, y) {
-    const dx = x, dy = ALBERS.rho0 - y;
-    const rho = Math.hypot(dx, dy);
-    const th = Math.atan2(dx, dy);
-    const s = clamp((ALBERS.C - Math.pow(rho * ALBERS.n, 2)) / (2 * ALBERS.n), -1, 1);
-    return [(ALBERS.lam0 + th / ALBERS.n) / D2R, Math.asin(s) / D2R];
+    // Invert y(theta) by bisection then Newton, both cheap and stable.
+    const fy = function (t) {
+      const t2 = t * t, t6 = t2 * t2 * t2;
+      return t * (EE.A1 + EE.A2 * t2 + t6 * (EE.A3 + EE.A4 * t2));
+    };
+    let lo = -Math.PI / 3, hi = Math.PI / 3, th = 0;
+    for (let i = 0; i < 24; i++) {
+      th = (lo + hi) / 2;
+      if (fy(th) < y) lo = th; else hi = th;
+    }
+    const th2 = th * th, th6 = th2 * th2 * th2;
+    const cos = Math.max(1e-9, Math.cos(th));
+    const lam = x * 3 * (EE.A1 + 3 * EE.A2 * th2 + th6 * (7 * EE.A3 + 9 * EE.A4 * th2)) /
+      (2 * Math.sqrt(3) * cos);
+    const lat = Math.asin(clamp((2 * Math.sin(th)) / Math.sqrt(3), -1, 1));
+    return [((EE.lon0 + lam) * R2D + 540) % 360 - 180, lat * R2D];
   }
   function projectedBounds(b) {
     const w = b[0], s = b[1], e = b[2], n = b[3];
@@ -226,9 +368,37 @@
     if (!ph) return ph;
     if (ph._prepared) return ph;
     for (let i = 0; i < ph.po.length; i++) prepareFeature(ph.po[i]);
+    if (!ph.rg) ph.rg = [];
     for (let i = 0; i < ph.rg.length; i++) prepareFeature(ph.rg[i]);
     ph._prepared = true;
     return ph;
+  }
+  // Merge precomputed hole-repair patches into their target polities before
+  // geometry preparation.  Patches are keyed by target index + name + role so
+  // a stale index can never silently paint the wrong polity.
+  function attachGapFixes(phase, period) {
+    if (!phase || !period || phase._gapfixed) return phase;
+    phase._gapfixed = true;
+    const all = window.AtlasGapfix && window.AtlasGapfix[period.id];
+    const patches = all && all[phase.key + '@' + phase.f];
+    if (!patches || !patches.length) return phase;
+    for (let pi = 0; pi < patches.length; pi++) {
+      const p = patches[pi];
+      let target = phase.po[p.i];
+      if (!target || (p.n && target.n !== p.n) || (p.r && target.r !== p.r)) {
+        target = null;
+        for (let k = 0; k < phase.po.length; k++) {
+          if (phase.po[k].n === p.n && phase.po[k].r === p.r) { target = phase.po[k]; break; }
+        }
+      }
+      if (!target || !target.g || !p.g) continue;
+      if (target.g.t === 'Polygon') target.g = { t: 'MultiPolygon', c: [target.g.c] };
+      if (target.g.t !== 'MultiPolygon') continue;
+      const add = p.g.t === 'Polygon' ? [p.g.c] : (p.g.t === 'MultiPolygon' ? p.g.c : []);
+      if (!add.length) continue;
+      target.g = { t: 'MultiPolygon', c: target.g.c.slice().concat(add) };
+    }
+    return phase;
   }
   // Attach the pre-dissolved cultural sphere for this exact phase.  The key
   // includes the starting year because a handful of distinct phases share a
@@ -250,7 +420,7 @@
     const out = [];
     for (let i = 0; i < phase.po.length; i++) {
       const f = phase.po[i];
-      if (f.r === 'main' || f.r === 'rival' || f.r === 'protectorate') out.push(f);
+      if (f.r === 'main' || f.r === 'vassal' || f.r === 'rival' || f.r === 'protectorate') out.push(f);
     }
     return out;
   }
@@ -303,7 +473,7 @@
   function prepareGeo() {
     if (state.geoPrepared) return;
     state.geoPrepared = true;
-    const gc = state.geo = { land: [], lakes: [], rivers: [], riverLabels: [] };
+    const gc = state.geo = { land: [], lakes: [], rivers: [], riverLabels: [], divide: [] };
     (GEO.land || []).forEach(function (ring) {
       const p = ring.map(function (pt) { return project(pt[0], pt[1]); });
       gc.land.push({ p: p, bb: boundsOfPoints(p) });
@@ -330,6 +500,9 @@
       }
     });
     gc.riverLabels = Object.keys(bestRiver).map(function (k) { return bestRiver[k]; }).sort(function (a, b) { return b.len - a.len; }).slice(0, 18);
+    if (GEO.divide && GEO.divide.length > 1) {
+      gc.divide = GEO.divide.map(function (pt) { return project(pt[0], pt[1]); });
+    }
   }
 
   /* ---------------- dynamic loading ---------------- */
@@ -477,7 +650,10 @@
     if (reg.id === 'zhou') return '王室';
     if (reg.id === 'manzhouguo') return '傀儡政权';
     if (reg.kind === 'dynasty') return '王朝';
-    if (reg.kind === 'kingdom') return reg.rank <= 3 ? '并立王国' : '并立政权';
+    if (reg.kind === 'kingdom') {
+      if (state.periodId === 'xizhou' || state.periodId === 'chunqiu' || state.periodId === 'zhanguo') return '诸侯国';
+      return reg.rank <= 3 ? '并立王国' : '并立政权';
+    }
     if (reg.kind === 'republic') return '共和政权';
     if (reg.kind === 'puppet') return '傀儡政权';
     return '政权';
@@ -537,7 +713,7 @@
     const cap = reg.capital ? '<span class="dot"></span><span class="cap">' + escapeHtml(reg.capital) + '</span>' : '';
     const flag = (reg.id === 'manzhouguo') ? '<span class="regime-flag">并立 · 傀儡</span>' : (isLead ? '<span class="regime-flag">主位</span>' : '');
     const iconTitle = r.title && r.title !== '皇帝' ? '<span class="ruler-title">' + escapeHtml(r.title) + '</span>' : (kind === 'republic' || kind === 'puppet' || r.title ? '<span class="ruler-title">' + escapeHtml(r.title || '') + '</span>' : '');
-    return '<article class="' + cls + '" style="--rc:' + escapeHtml(reg.color || '#b8862b') + '" title="' + titleAttr + '">' +
+    return '<article class="' + cls + '" style="--rc:' + escapeHtml(rulerCardColor(reg)) + '" title="' + titleAttr + '">' +
       '<div class="regime-head"><span class="regime-name">' + escapeHtml(reg.name) + '</span><span class="regime-kind">' + kindLabel(reg) + '</span>' + flag + '</div>' +
       '<div class="ruler-line"><span class="ruler-name">' + escapeHtml(r.name) + '</span>' + (r.personal ? '<span class="ruler-personal">' + escapeHtml(r.personal) + '</span>' : '') + iconTitle + '</div>' +
       '<div class="era-line">' + eraLineHTML(item, y) + ord + '</div>' +
@@ -604,12 +780,15 @@
   function updateLegendMeta() {
     const period = state.period;
     const prc = period.id === 'prc';
+    const mainColor = (state.phase && state.phase._mainColor) || period.tint;
+    if (dom.legendRegimeSwatch) dom.legendRegimeSwatch.style.background = mainColor;
+    if (dom.legendJimiSwatch) dom.legendJimiSwatch.style.background = lightenRegimeColor(mainColor, 0.48);
     const hasCountyCells = !!(state.layers.counties && state.countyData && state.countyData.bounds && state.countyData.bounds.length);
     const countyTitle = '县级政区';
     if (dom.countyLayerTitle) dom.countyLayerTitle.textContent = countyTitle;
     if (dom.countyLayerSub) {
       if (prc) dom.countyLayerSub.textContent = '现行省级、地级、县级真实边界';
-      else if (state.year < -221) dom.countyLayerSub.textContent = period.id === 'zhanguo' ? '战国：仅显示可考县邑点' : '分封制，无县级政区';
+      else if (state.year < -221) dom.countyLayerSub.textContent = (period.id === 'zhanguo' && state.year >= -403) ? '战国：仅显示可考县邑点' : (period.id === 'zhanguo' ? '战国初期：诸侯国并立，无县级地块' : '分封制，无县级政区');
       else if (hasCountyCells) dom.countyLayerSub.textContent = '1911 放大显示县级地块 + 县治点';
       else dom.countyLayerSub.textContent = 'CHGIS 可考县治，逐年过滤';
     }
@@ -627,7 +806,9 @@
       dom.legendMeta.textContent = '现行县级政区' + (c ? ' · ' + c + ' 个' : '') + ' · 含台湾地区';
     } else if (state.year < -221) {
       const n = DATA.earlyMeta && DATA.earlyMeta[CFG.earlyCountySnapshot];
-      dom.legendMeta.textContent = (period.id === 'zhanguo') ? ('可考县邑 ' + (n || 0) + ' 处 · 约前300年') : '分封制 · 无郡县';
+      if (period.id === 'zhanguo' && state.year >= -403) dom.legendMeta.textContent = '可考县邑 ' + (n || 0) + ' 处 · 约前300年';
+      else if (period.id === 'zhanguo') dom.legendMeta.textContent = '战国初期 · 约前475—前404';
+      else dom.legendMeta.textContent = '分封制 · 无郡县';
     } else if (state.countyData) {
       const meta = state.countyMeta || {};
       let txt = '县治 ' + (meta.counties || '0');
@@ -785,6 +966,7 @@
     dom.zoomInBtn.addEventListener('click', function () { zoomBy(1.35); });
     dom.zoomOutBtn.addEventListener('click', function () { zoomBy(1 / 1.35); });
     dom.fitBtn.addEventListener('click', fitCurrentPeriod);
+    if (dom.eurasiaBtn) dom.eurasiaBtn.addEventListener('click', fitEurasia);
     dom.layersBtn.addEventListener('click', function (e) {
       e.stopPropagation();
       const show = dom.layerPanel.hidden;
@@ -874,6 +1056,13 @@
     if (!state.phase) return;
     stopPlay();
     fitToPeriodContent(state.period, state.phase, { animate: true });
+  }
+  function fitEurasia() {
+    stopPlay();
+    const padding = isMobile() ? 18 : 24;
+    state.fitTarget = { bounds: EURASIA_BOUNDS, padding: padding };
+    state.autoView = true;
+    animateView(computeFit(EURASIA_BOUNDS, padding, state.w, state.h), 620);
   }
 
   /* ---------------- playing ---------------- */
@@ -1066,6 +1255,7 @@
     if (e.key === 'PageUp') { e.preventDefault(); gotoAdjacentPeriod(-1); return; }
     if (e.key === 'PageDown') { e.preventDefault(); gotoAdjacentPeriod(1); return; }
     if (e.key === 'f' || e.key === 'F') { e.preventDefault(); fitCurrentPeriod(); return; }
+    if (e.key === 'g' || e.key === 'G') { e.preventDefault(); fitEurasia(); return; }
     if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.3); return; }
     if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(1 / 1.3); return; }
   }
@@ -1081,6 +1271,9 @@
     if (size.w < 2 || size.h < 2) return;
     state.w = size.w; state.h = size.h; dom.mapCanvas.width = Math.round(size.w * state.dpr); dom.mapCanvas.height = Math.round(size.h * state.dpr);
     state.refScale = computeFit(EAST_BOUNDS, 26, size.w, size.h).scale;
+    // The basemap is now Eurasia only.  Let the user zoom out far enough to
+    // see the complete Europe+Asia outline without the old rectangular cuts.
+    state.minScale = Math.min(state.refScale * 0.62, computeFit(EURASIA_BOUNDS, 24, size.w, size.h).scale);
     if (state.autoView && state.fitTarget) {
       const v = computeFit(state.fitTarget.bounds, state.fitTarget.padding, size.w, size.h);
       state.view = v; state.viewW = size.w; state.viewH = size.h;
@@ -1247,7 +1440,7 @@
     const px = clientX - r.left, py = clientY - r.top;
     const v = state.view, w = state.w, h = state.h;
     const wx = v.cx + (px - w / 2) / v.scale, wy = v.cy - (py - h / 2) / v.scale;
-    const minScale = state.refScale * 0.62, maxScale = state.refScale * 60;
+    const minScale = state.minScale || state.refScale * 0.62, maxScale = state.refScale * 60;
     const ns = clamp(v.scale * factor, minScale, maxScale);
     const ncx = wx - (px - w / 2) / ns, ncy = wy + (py - h / 2) / ns;
     state.view = { cx: ncx, cy: ncy, scale: ns }; state.autoView = false; state.fitTarget = null;
@@ -1256,7 +1449,7 @@
   function zoomBy(factor) {
     stopAnim();
     const v = state.view;
-    const minScale = state.refScale * 0.62, maxScale = state.refScale * 60;
+    const minScale = state.minScale || state.refScale * 0.62, maxScale = state.refScale * 60;
     state.view = { cx: v.cx, cy: v.cy, scale: clamp(v.scale * factor, minScale, maxScale) };
     state.autoView = false; state.fitTarget = null; hideTooltip(); forgetHover(); requestDraw();
   }
@@ -1316,7 +1509,7 @@
     }
     ctx.restore();
   }
-  function roleOrder(f) { return f.r === 'neighbor' ? 0 : (f.r === 'protectorate' ? 1 : (f.r === 'rival' ? 2 : 3)); }
+  function roleOrder(f) { return f.r === 'neighbor' ? 0 : (f.r === 'protectorate' ? 1 : (f.r === 'vassal' || f.r === 'rival' ? 2 : 3)); }
 
   function draw() {
     if (!dom.ctx || !state.w) return;
@@ -1440,9 +1633,14 @@
 
     ctx.restore();
 
+    // Europe–Asia continental divide.  It crosses both land and the Caspian /
+    // Black Sea, so it is drawn outside the land clip.  A pale under-stroke
+    // keeps the dashed line readable over dark polity fills.
+    drawContinentalDivide(ctx, zoom);
+
     // county / prefecture cells and boundaries
     if (state.countyData && (layers.counties || layers.prefectures)) drawCounties(ctx, zoom, layers, period);
-    if (state.period && state.period.id === 'zhanguo' && state.year < -221) drawEarlyPoints(ctx, zoom);
+    if (state.period && state.period.id === 'zhanguo' && state.year >= -403 && state.year < -221) drawEarlyPoints(ctx, zoom);
 
     // highlight selected & hovered county
     drawHighlights(ctx);
@@ -1454,6 +1652,30 @@
     updateHoverCursor();
   }
 
+  function drawContinentalDivide(ctx, zoom) {
+    const gc = state.geo, v = state.view, w = state.w, h = state.h;
+    if (!gc || !gc.divide || gc.divide.length < 2) return;
+    const pts = gc.divide;
+    ctx.save();
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < pts.length; i++) {
+      const x = (pts[i][0] - v.cx) * v.scale + w / 2;
+      const y = h / 2 - (pts[i][1] - v.cy) * v.scale;
+      if (i === 0) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+    }
+    if (!started) { ctx.restore(); return; }
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(250,246,237,.62)';
+    ctx.lineWidth = zoom > 1.6 ? 3.2 : 2.6;
+    ctx.stroke();
+    ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = 'rgba(105,72,34,.62)';
+    ctx.lineWidth = zoom > 1.6 ? 1.35 : 1.05;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawPolities(ctx, phase, period, zoom, layers) {
     if (!phase) return;
     const arr = phase.po.slice().sort(function (a, b) { return roleOrder(a) - roleOrder(b); });
@@ -1463,19 +1685,11 @@
       const role = f.r || 'neighbor';
       if (role === 'neighbor' && !layers.neighbors) continue;
       if (!visibleFeature(f, 110)) continue;
-      let fill, alpha, stroke, lw, dash = null;
-      if (role === 'neighbor') {
-        fill = 'rgba(124,137,121,1)'; alpha = period.id === 'prc' ? 0.27 : 0.24; stroke = 'rgba(49,59,53,.23)'; lw = 0.8;
-      } else if (role === 'protectorate') {
-        fill = f.t || period.tint; alpha = 0.32; stroke = rgba(f.t || period.tint, 0.55); lw = 1.0; dash = [4, 3];
-      } else if (role === 'rival') {
-        fill = f.t || fallbackColor(f.n || ''); alpha = 0.73; stroke = 'rgba(38,44,38,.52)'; lw = 1.15;
-      } else {
-        fill = f.t || period.tint; alpha = period.id === 'prc' ? 0.58 : 0.84; stroke = 'rgba(31,39,33,.62)'; lw = 1.35;
-      }
-      fillFeature(ctx, f, fill, alpha);
+      const paint = polityPaint(f, period);
+      fillFeature(ctx, f, paint.fill, paint.alpha);
       ctx.beginPath(); pathForFeature(ctx, f);
-      ctx.globalAlpha = 1; ctx.strokeStyle = stroke; ctx.lineWidth = lw; if (dash) ctx.setLineDash(dash); else ctx.setLineDash([]);
+      ctx.globalAlpha = 1; ctx.strokeStyle = paint.stroke; ctx.lineWidth = paint.lw;
+      ctx.setLineDash(paint.dash || []);
       ctx.stroke(); ctx.setLineDash([]);
     }
   }
@@ -1489,9 +1703,12 @@
   // synthesized Voronoi tiling. Small translucent parchment overlays give the
   // subdivisions a readable, coherent patchwork without inventing borders.
   const COUNTY_CELL_MIN_ZOOM = 4.5;
+  // Subdivisions stay inside the colour family of the regime that owns them.
+  // Only a very small hue/lightness shift remains, so prefacture cells read as
+  // one polity colour rather than as a rainbow mosaic.
   const CELL_SHIFTS = [
-    [0, 0, 5], [12, 4, 10], [-12, -5, -3],
-    [23, -3, 13], [-23, 5, -2], [6, 8, -9],
+    [0, 0, 1.5], [2, 1.5, 3.5], [-2, -1.5, -0.5],
+    [4, 2, 5.5], [-4, -2, 0.5], [0, -3, 2.5],
   ];
   const cellPaletteCache = Object.create(null);
   function hexToHsl(hex) {
@@ -1510,17 +1727,17 @@
     }
     return { h: h, s: sat * 100, l: l * 100 };
   }
-  function getCellPalette(period) {
-    const tint = (period && period.tint) || '#b8862b';
-    if (cellPaletteCache[tint]) return cellPaletteCache[tint];
-    const base = hexToHsl(tint);
+  function getCellPalette(baseColor) {
+    const hex = baseColor || '#b8862b';
+    if (cellPaletteCache[hex]) return cellPaletteCache[hex];
+    const base = hexToHsl(hex);
     const palette = CELL_SHIFTS.map(function (sh) {
       const h = (base.h + sh[0] + 360) % 360;
       const s = Math.max(0, Math.min(100, base.s + sh[1]));
       const l = Math.max(0, Math.min(100, base.l + sh[2]));
-      return 'hsla(' + h.toFixed(1) + ',' + s.toFixed(1) + '%,' + l.toFixed(1) + '%,0.46)';
+      return 'hsla(' + h.toFixed(1) + ',' + s.toFixed(1) + '%,' + l.toFixed(1) + '%,0.36)';
     });
-    cellPaletteCache[tint] = palette;
+    cellPaletteCache[hex] = palette;
     return palette;
   }
   function cellHashLevel(s) {
@@ -1538,6 +1755,64 @@
   }
   function fillCell(ctx, f, style) {
     ctx.beginPath(); pathForFeature(ctx, f); ctx.fillStyle = style; ctx.fill('evenodd');
+  }
+  function cellRegimeAt(f) {
+    const key = (state.phase ? state.phase.key + '@' + state.phase.f : '') + ':' + state.year;
+    if (f._regimeCacheKey === key) return f._regimeCache;
+    let anchor = f.xy || f.c || null;
+    if (!anchor && f._bl && isFinite(f._bl[0])) anchor = [(f._bl[0] + f._bl[2]) / 2, (f._bl[1] + f._bl[3]) / 2];
+    let best = null, bestRank = -1;
+    if (anchor && state.phase && state.phase._colorized) {
+      for (let i = 0; i < state.phase.po.length; i++) {
+        const p = state.phase.po[i], role = p.r || 'neighbor';
+        if (role === 'neighbor') continue;
+        const rank = role === 'protectorate' ? 4 : (role === 'rival' ? 3 : (role === 'vassal' ? 2 : 1));
+        if (rank <= bestRank) continue;
+        if (p._bl && (anchor[0] < p._bl[0] || anchor[0] > p._bl[2] || anchor[1] < p._bl[1] || anchor[1] > p._bl[3])) continue;
+        if (pointInFeature(p, anchor)) { best = p; bestRank = rank; }
+      }
+    }
+    f._regimeCacheKey = key; f._regimeCache = best;
+    return best;
+  }
+  function cellPaintInfo(f) {
+    const key = (state.phase ? state.phase.key + '@' + state.phase.f : '') + ':' + state.year;
+    if (f._paintCacheKey === key) return f._paintCache;
+    const hit = cellRegimeAt(f);
+    const jimi = jimiLevelForCell(f);
+    let base = hit ? hit._baseColor : NEUTRAL_CELL_COLOR;
+    let level = hit ? (hit._controlLevel || 'direct') : 'direct';
+    if (jimi && levelOrder(jimi) > levelOrder(level)) level = jimi;
+    const limb = COLOR_LEVELS[level];
+    const jimiLike = level !== 'direct' || !!limb && levelOrder(level) > 0;
+    let style;
+    if (jimiLike) {
+      const c = hexToRgb(lightenRegimeColor(base, levelLighten(level)));
+      style = 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',0.92)';
+    } else {
+      style = getCellPalette(base)[cellLevel(f, f.p || f.n || '')];
+    }
+    const info = { style: style, base: base, level: level, jimi: jimiLike, hit: hit };
+    f._paintCacheKey = key; f._paintCache = info;
+    return info;
+  }
+  function fillCellsByStyle(ctx, list, margin) {
+    const groups = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f.g || !f._polysP || !f._polysP.length) continue;
+      if (!visibleFeature(f, margin)) continue;
+      const style = cellPaintInfo(f).style;
+      let group = groups.get(style);
+      if (!group) { group = []; groups.set(style, group); }
+      group.push(f);
+    }
+    groups.forEach(function (arr, style) {
+      ctx.beginPath();
+      for (let i = 0; i < arr.length; i++) pathForFeature(ctx, arr[i]);
+      ctx.fillStyle = style;
+      ctx.fill('evenodd');
+    });
   }
   function prefHitList(cd) {
     if (!cd) return [];
@@ -1584,7 +1859,7 @@
     const showCounties = layers.counties;
     const hasCountyCells = !modern && showCounties && zoom >= COUNTY_CELL_MIN_ZOOM && cd.bounds && cd.bounds.length > 0;
     const prefCells = !modern ? cd.prefCells : null;
-    const cellPalette = getCellPalette(period);
+    const mainTint = (state.phase && state.phase._mainColor) || period.tint;
 
     if (modern) {
       // Modern subdivisions are a real, current administrative layer.
@@ -1593,7 +1868,7 @@
         for (let i = 0; i < cd.counties.length; i++) {
           const f = cd.counties[i]; if (!visibleFeature(f, 20)) continue; pathForFeature(ctx, f);
         }
-        ctx.fillStyle = rgba(period.tint, 0.075); ctx.fill('evenodd');
+        ctx.fillStyle = rgba(mainTint, 0.075); ctx.fill('evenodd');
         ctx.save();
         ctx.strokeStyle = 'rgba(44,52,45,.33)';
         ctx.lineWidth = zoom > 5 ? 0.9 : (zoom > 2.6 ? 0.62 : 0.48);
@@ -1637,11 +1912,7 @@
           ctx.restore();
         } else {
           ctx.save();
-          for (let i = 0; i < fillSource.length; i++) {
-            const p = fillSource[i]; if (!p.g || !p._polysP || !p._polysP.length) continue;
-            if (!visibleFeature(p, 20)) continue;
-            fillCell(ctx, p, cellFill(p, p.n, cellPalette));
-          }
+          fillCellsByStyle(ctx, fillSource, 20);
           ctx.restore();
         }
       }
@@ -1652,20 +1923,11 @@
     //    county seats.
     if (hasCountyCells) {
       ctx.save();
-      // The cleaned 1911 coverage is non-overlapping, so cells can be filled
-      // in one path per palette level instead of one path per cell.  This is
-      // what keeps a 1,971-cell mosaic draggable at interactive frame rates.
-      const buckets = [[], [], [], [], [], []];
-      for (let i = 0; i < cd.bounds.length; i++) {
-        const b = cd.bounds[i]; if (!visibleFeature(b, 30)) continue;
-        buckets[cellLevel(b, b.p || b.n)].push(b);
-      }
-      for (let l = 0; l < buckets.length; l++) {
-        const arr = buckets[l]; if (!arr.length) continue;
-        ctx.beginPath();
-        for (let i = 0; i < arr.length; i++) pathForFeature(ctx, arr[i]);
-        ctx.fillStyle = cellPalette[l]; ctx.fill('evenodd');
-      }
+      // The cleaned 1911 coverage is non-overlapping, so cells are grouped by
+      // their (regime-aware) fill style and filled in a few large paths.  This
+      // keeps the 1,971-cell mosaic draggable while staying inside the colour
+      // family of the regime that owns each parcel.
+      fillCellsByStyle(ctx, cd.bounds, 30);
       // stroke all cells in one path; shared topology was cleaned offline
       ctx.beginPath();
       for (let i = 0; i < cd.bounds.length; i++) {
@@ -1796,7 +2058,9 @@
         if (role === 'neighbor' && !layers.neighbors) return;
         if (!f._anchor) return;
         let size, priority, weight, color, halo, spacing = 0;
-        if (role === 'main') { size = 21 + Math.min(6, zoom * 1.6); priority = 100; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = size > 24 ? 2 : 1; }
+        if (role === 'main' && f._area && f._area < 1.0) { size = 15.2 + Math.min(2, zoom * 0.5); priority = 98; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = 0.6; }
+        else if (role === 'main') { size = 21 + Math.min(6, zoom * 1.6); priority = 100; weight = 700; color = 'rgba(26,34,29,.94)'; halo = 'rgba(248,243,233,.8)'; spacing = size > 24 ? 2 : 1; }
+        else if (role === 'vassal') { size = 12.6 + Math.min(2.4, zoom * 0.6); priority = 76; weight = 600; color = 'rgba(35,43,37,.9)'; halo = 'rgba(248,243,233,.76)'; spacing = 0.6; }
         else if (role === 'rival') { size = 13.5 + Math.min(3.5, zoom * 0.9); priority = 80; weight = 650; color = 'rgba(35,43,37,.88)'; halo = 'rgba(248,243,233,.72)'; spacing = 0.6; }
         else if (role === 'protectorate') { size = 11.5; priority = 66; weight = 500; color = 'rgba(55,57,48,.7)'; halo = 'rgba(248,243,233,.65)'; }
         else { size = 11 + Math.min(2, zoom * 0.4); priority = 52; weight = 500; color = 'rgba(48,62,55,.7)'; halo = 'rgba(248,243,233,.62)'; }
@@ -1818,7 +2082,14 @@
       const isModern = state.countyKey === 'modern';
       state.countyData.prefs.forEach(function (f) {
         const anchor = f.xy || f.c; if (!anchor) return;
-        addCand(cands, { text: f.n, anchor: anchor, size: isModern ? 10.4 : 10.8, priority: 57, weight: 500, font: 'ui', color: 'rgba(47,56,48,.7)', halo: 'rgba(249,245,235,.7)', spacing: 0, isLabel: true, kind: 'pref' });
+        const jimi = jimiLevelForCell(f);
+        addCand(cands, {
+          text: f.n, anchor: anchor, size: isModern ? 10.4 : 10.8,
+          priority: jimi ? 62 : 57, weight: jimi ? 600 : 500, font: 'ui',
+          color: jimi ? 'rgba(63,45,29,.82)' : 'rgba(47,56,48,.7)',
+          halo: jimi ? 'rgba(251,247,238,.84)' : 'rgba(249,245,235,.7)',
+          spacing: 0, isLabel: true, kind: 'pref'
+        });
       });
     }
     // counties
@@ -1831,13 +2102,13 @@
         addCand(cands, { text: f.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'county', importance: f._area || 0, screenW: isPoint ? Infinity : sw, screenH: isPoint ? Infinity : sh });
       });
     }
-    // early places
-    const places = (period && period.places) || [];
+    // places (a phase may carry its own capitals, e.g. the pre-Qin phases)
+    const places = (phase && phase.places) || (period && period.places) || [];
     places.forEach(function (pl) {
       addCand(cands, { text: pl.n, anchor: pl.xy, size: 11.4, priority: 72, weight: 600, font: 'serif', color: 'rgba(93,57,29,.92)', halo: 'rgba(250,245,234,.85)', spacing: 0.6, isLabel: true, kind: 'place', sub: pl.t });
     });
     // early county points
-    if (period.id === 'zhanguo' && state.year < -221) {
+    if (period.id === 'zhanguo' && state.year >= -403 && state.year < -221) {
       const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
       pts.forEach(function (p) {
         addCand(cands, { text: p.n, anchor: p.xy, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint' });
@@ -1874,7 +2145,7 @@
       ctx.restore();
     }
     // early point markers
-    if (period.id === 'zhanguo' && state.year < -221) { /* markers already drawn in drawEarlyPoints */ }
+    if (period.id === 'zhanguo' && state.year >= -403 && state.year < -221) { /* markers already drawn in drawEarlyPoints */ }
 
     // collision & draw labels
     const placed = [];
@@ -1967,7 +2238,7 @@
     const wpt = worldAt(px, py), ll = unproject(wpt[0], wpt[1]);
     const layers = state.layers;
     // early county points (Warring States)
-    if (state.period && state.period.id === 'zhanguo' && state.year < -221) {
+    if (state.period && state.period.id === 'zhanguo' && state.year >= -403 && state.year < -221) {
       const pts = DATA.earlyCounties && DATA.earlyCounties[CFG.earlyCountySnapshot] || [];
       let best = null, bestD = 12 * 12;
       for (let i = 0; i < pts.length; i++) {
@@ -2037,14 +2308,20 @@
     }
     if (hit.kind === 'pref') {
       const f = hit.feature;
-      return '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '府州') + '</i><span>府州地块</span>';
+      const jimi = jimiLevelForCell(f);
+      return '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '府州') + '</i>' +
+        (jimi ? '<span>羁縻 · ' + escapeHtml(levelLabel(jimi)) + '</span>' : '<span>府州地块</span>');
     }
     if (hit.kind === 'parcel') {
       const f = hit.feature;
       return '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级') + '</i><span>县级地块</span>';
     }
     if (hit.kind === 'region') return '<b>' + escapeHtml(hit.feature.n) + '</b><i>' + escapeHtml(hit.feature.k || '高级政区') + '</i><span>高级政区</span>';
-    if (hit.kind === 'polity') return '<b>' + escapeHtml(hit.feature.n) + '</b><i>' + escapeHtml(ROLE_LABELS[hit.feature.r] || '政权') + '</i>';
+    if (hit.kind === 'polity') {
+      const pol = hit.feature;
+      const control = pol.r === 'protectorate' ? ' · ' + levelLabel(pol._controlLevel) : '';
+      return '<b>' + escapeHtml(pol.n) + '</b><i>' + escapeHtml(pol.k || ROLE_LABELS[pol.r] || '政权') + control + '</i>';
+    }
     if (hit.kind === 'early') return '<b>' + escapeHtml(hit.point.n) + '</b><i>' + escapeHtml(hit.point.k || '县邑') + '</i>' + (hit.point.loc ? '<span class="loc">' + escapeHtml(hit.point.loc) + '</span>' : '');
     return '';
   }
@@ -2231,7 +2508,9 @@
     }
     const pdata = DATA.polities[period.id];
     state.periodData = pdata;
-    const phase = attachCultureGeometry(preparePhase(pickPhase(pdata, year)), period);
+    const pick = pickPhase(pdata, year);
+    attachGapFixes(pick, period);
+    const phase = colorizePhase(attachCultureGeometry(preparePhase(pick), period), period);
     state.phase = phase;
     // county layer: modern real polygons, or annual historical seats/boundaries
     if (mode && mode.type === 'modern') {
@@ -2249,7 +2528,7 @@
       if (state.selected.kind === 'county') {
         still = !!(state.countyData && state.countyData.counties && state.countyData.counties.indexOf(state.selected.feature) !== -1);
       } else if (state.selected.kind === 'early') {
-        still = year < -221 && period.id === 'zhanguo';
+        still = year >= -403 && year < -221 && period.id === 'zhanguo';
       } else if (state.selected.kind === 'pref') {
         const ps = prefHitList(state.countyData);
         still = ps.indexOf(state.selected.feature) !== -1;
@@ -2281,9 +2560,9 @@
       aboutBtn: $('#aboutBtn'), aboutModal: $('#aboutModal'), aboutClose: $('#aboutClose'),
       dynastyList: $('#dynastyList'), mapStage: $('#mapStage'), mapCanvas: $('#mapCanvas'), mapTitle: $('#mapTitle'),
       mapEyebrow: $('#mapEyebrow'), mapHeading: $('#mapHeading'), phaseCaption: $('#phaseCaption'),
-      fitBtn: $('#fitBtn'), layersBtn: $('#layersBtn'), zoomInBtn: $('#zoomInBtn'), zoomOutBtn: $('#zoomOutBtn'),
+      fitBtn: $('#fitBtn'), eurasiaBtn: $('#eurasiaBtn'), layersBtn: $('#layersBtn'), zoomInBtn: $('#zoomInBtn'), zoomOutBtn: $('#zoomOutBtn'),
       layerPanel: $('#layerPanel'), mapStatus: $('#mapStatus'), mapStatusText: $('#mapStatusText'),
-      legendMeta: $('#legendMeta'), legendBounds: $('#legendBounds'), countyLayerTitle: $('#countyLayerTitle'), countyLayerSub: $('#countyLayerSub'), prefLayerTitle: $('#prefLayerTitle'), prefLayerSub: $('#prefLayerSub'), legendCountyLabel: $('#legendCountyLabel'), legendPrefLabel: $('#legendPrefLabel'), mapScale: $('#mapScale'), mapToast: $('#mapToast'), placeCard: $('#placeCard'), hoverTip: $('#hoverTip'), mapHint: $('#mapHint'),
+      legendMeta: $('#legendMeta'), legendBounds: $('#legendBounds'), legendRegimeSwatch: $('#legendRegimeSwatch'), legendJimiSwatch: $('#legendJimiSwatch'), countyLayerTitle: $('#countyLayerTitle'), countyLayerSub: $('#countyLayerSub'), prefLayerTitle: $('#prefLayerTitle'), prefLayerSub: $('#prefLayerSub'), legendCountyLabel: $('#legendCountyLabel'), legendPrefLabel: $('#legendPrefLabel'), mapScale: $('#mapScale'), mapToast: $('#mapToast'), placeCard: $('#placeCard'), hoverTip: $('#hoverTip'), mapHint: $('#mapHint'),
       regimeCount: $('#regimeCount'), regimeList: $('#regimeList'), cultureChips: $('#cultureChips'), cultureDesc: $('#cultureDesc'), cultureCount: $('#cultureCount'),
       tbPeriod: $('#tbPeriod'), tbYear: $('#tbYear'), tbPrefix: $('#tbPrefix'), tbEraShort: $('#tbEraShort'), tbFoot: $('#tbFoot'),
       playBtn: $('#playBtn'), yearBack: $('#yearBack'), yearFwd: $('#yearFwd'), yearInput: $('#yearInput'), yearGo: $('#yearGo'),
@@ -2312,7 +2591,7 @@
     initMapEngine();
     buildSearchIndex();
     dom.yearSlider.min = '0'; dom.yearSlider.max = String(AXIS_MAX);
-    window.__atlas = { state: state, setYear: setYear, draw: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); } };
+    window.__atlas = { state: state, setYear: setYear, draw: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, fitEurasia: fitEurasia, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); }, colorInfoForPref: function (name) { if (!state.countyData) return null; const prefs = state.countyData.prefs || []; const f = prefs.filter(function (x) { return x.n === name; })[0]; if (!f) return null; const info = cellPaintInfo(f); return { name: f.n, kind: f.k || '', style: info.style, base: info.base, level: info.level, jimi: info.jimi }; } };
     setYear(CFG.year.initial, { initial: true, source: 'init', fit: true }).catch(function (err) {
       console.error(err);
       const sub = $('.loading-sub'); if (sub) sub.textContent = '舆图载入失败，请刷新页面重试';
