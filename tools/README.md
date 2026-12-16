@@ -100,6 +100,8 @@ py tools/build_culture.py .
 | `hierarchy_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.drillPath` | 校验默认层级：统一王朝（秦/东汉/西晋/元/明/清）首屏为高级政区，并立政权（唐、北宋等）首屏为政权；检查点击展开省→府→县、返回与「天下」、切换年份重算默认层级 |
 | `interaction_smoke.js` | 浏览器中的 `window.__atlas`、年份/搜索输入、指针与键盘事件 | 校验输入年份提交、Esc/pointercancel/lostpointercapture、换年后的悬浮清理、双击缩放回滚、海面屏蔽命中、Ctrl+F 不被劫持、数据载入失败回滚到上一个成功年份 |
 | `label_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D `fillText` 记录 | 校验 742 年关中密集府/县点全部获得标签、标签框不越界不重叠；校验 742 年渤海视图下突厥与渤海标签位于各自可见可点区域 |
+| `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠/孔洞由府级底块覆盖 |
+| `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 5%/20% LOD 切换，以及济南府高倍下同一县只标一次 |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
@@ -121,9 +123,9 @@ py tools/build_culture.py .
 
 `data/counties/parcels-1911.js` 的 `window.AtlasData.parcels1911` 包含：
 
-- `parcels`：1,971 个经拓扑清理的 1911 县级地块，字段 `n`、`k`、`p`、`xy`、`g`；`g` 为真实 `Polygon/MultiPolygon`。
-- `prefCells`：392 个清理后的 1911 府州底块，字段 `n`、`k`、`xy`、`g`。
-- 浏览器只在 1911 年及其民国暂用基准年份懒加载此文件。县级地块没有「由点生成」的几何；它们来自官方多边形并经过 mapshaper 清理。
+- `parcels`：1,971 个经拓扑清理的 1911 县级地块，字段 `n`、`k`、`p`、`xy`、`g`；`g` 为真实 `Polygon/MultiPolygon`（5% 共享边界简化，概览用）。v1.18 起每项另有 `gd`：同一要素的 20% 共享边界简化副本（高倍用），由 mapshaper 对两版分别做拓扑清理并保持相同要素顺序。
+- `prefCells`：392 个清理后的 1911 府州底块，字段 `n`、`k`、`xy`、`g`。1911 县级地块并集内仍有 18 处府级空白（察哈尔、哈密厅、松潘厅等只有旗/土司/厅级单位、没有县级多边形）；它们全部落在 `prefCells` 内，父级展开时由祖先多边形托底，不产生可见空洞。
+- 顶层 `lod` 为 `{"overview":"5pct","detail":"20pct"}`。浏览器只在 1911 年及其民国暂用基准年份懒加载此文件；`prepareFeature` 同时准备 `g` 与 `gd` 两套顶点，缩放达到 4.5× 时把地块的显示几何换成 `gd`，缩回时换回 `g`（`applyParcelDetail`）。县级地块没有「由点生成」的几何；它们来自官方多边形并经过 mapshaper 清理。
 
 `data/culture/<period>.js` 的 `window.AtlasCulture[periodId]` 按 `phase.key + '@' + phase.f` 分期保存：
 
@@ -136,8 +138,10 @@ py tools/build_culture.py .
 `data/gapfix/<period>.js` 的 `window.AtlasGapfix[periodId]["key@f"]` 保存分期空洞补片：
 
 - 每项含 `i`（目标特征索引）、`n`（目标名称）、`r`（目标角色）与 `g`（`MultiPolygon` 补片）。运行期在 `preparePhase` 之前把补片并入目标政权的原始 `g` 并整体准备，所以填色、点击、悬浮和标注天然连续，不产生第二套地块或重复标签。
-- 生成算法只取**所有政权并集在陆地范围内的内环空洞**，先把空洞裁到盛清上限内（域外空洞不动），再按补片与周边政权的共享边界长度归属：中国境内角色（`main/vassal/rival/protectorate`）的共享份额达到全体最大值 50% 时优先归它，否则归共享边界最长的邻国。面积低于 0.02 平方度的微碎片忽略；最终几何按 0.0001° 网格做 `valid_output` 精度归约。
-- 重建后运行 `py tools/validate_gapfix.py .` 复查：所有补片索引/名称/角色匹配、几何有效，盛清上限内面积 ≥0.06 平方度的原空洞应全部消失（当前 1,919 处补片、221 个分期，复查 0 残留），并抽查 220 年川西、230 年北疆与 1420 年哈密回归点。
+- 生成算法先取**所有政权并集在陆地范围内的内环空洞**，但会先减去并集内已有的岛状政权（v1.18 修复：旧版曾把包住鲜虞的 1.30 平方度孔洞整个补进晋，造成重叠）；再把净空洞裁到盛清上限内（域外空洞不动），按补片与周边政权的共享边界长度归属：中国境内角色（`main/vassal/rival/protectorate`）的共享份额达到全体最大值 50% 时优先归它，否则归共享边界最长的邻国。面积低于 0.02 平方度的微碎片忽略；最终几何按 0.0001° 网格做 `valid_output` 精度归约。
+- v1.18 起，西周、春秋、战国三个阶段额外做一次“开缝闭合”：对当前政权并集与陆地、盛清上限求交后的结果做半径 0.8° 的形态学闭运算，只把与至少两个政权相邻、面积 ≥0.05 平方度的空白通道记作补片；闭合可能把原本向海敞开的空白围成内环，因此每轮之后再执行一次净空洞补齐并重复，最多四轮。补片带 `c: 1` 时表示开缝闭合来源（供浏览器测试识别），不影响运行期合并。广阔且向域外敞开的未归属地不做填补。
+- 重建后运行 `py tools/validate_gapfix.py .` 复查：所有补片索引/名称/角色匹配、几何有效、补片不与任何源政权重叠，盛清上限内面积 ≥0.06 平方度的原空洞应全部消失（当前 2,030 处补片、222 个分期，复查 0 残留；其中先秦开缝闭合 100 处、93.52 平方度），并抽查 220 年川西、230 年北疆与 1420 年哈密回归点。
+- 另运行 `py tools/validate_map_quality.py .`：核对先秦补片合并后政权间无 >0.02 平方度重叠、小封国折点数，以及 1911 年双级地块的有效性、无重叠与孔洞被 `prefCells` 覆盖。
 
 ### 先秦逐国疆域（v1.6）
 
@@ -146,6 +150,8 @@ py tools/build_culture.py .
 这些轮廓是**示意性复原**：前 403 年以前没有逐国连续边界数据，脚本的裁切、合并与都邑补点只能表达相对方位和大致范围，不等于逐段考订的封疆。页面中的“王畿 / 封国 / 采邑”“诸侯国”“方国”等用于区分统治形态：`main` 为周王畿或战国秦，`vassal` 为诸侯国，`rival` 为方国或并立政权，三类均进入文化圈并合；`neighbor` 仍只作域外参照。重新生成后需运行 `node tools/export_culture_inputs.js .`、`py tools/build_gapfix.py .` 与 `py tools/build_culture.py .` 更新 `data/gapfix/<period>.js` 与 `data/culture/<period>.js`。
 
 `ZG_CAP_BY_ERA` 的年代区间必须与阶段 `f`/`u` 一样使用负数年份。脚本已修正原先“正数 BCE 边界 + 负数阶段年”导致所有战国阶段一直取第一段都城的错误，并为前 225 年后的辽东燕增补襄平；春秋初期秦的轮廓比例与西周晚期一致。重新生成后运行 `py tools/validate_preqin.py .`，核对都邑均落在所属政权内并抽查都城年代切换。
+
+v1.18 起，`blob()` 的起伏改为随角度变化的连续函数并默认采样 48 点，`build_states()` 的中间与最终简化阈值都降到 0.008°，避免小封国在简化后只剩 ~15 个尖折点。西周/春秋的曹、蔡、陈、卫因此分别有 24/31/33/35 个折点；`tools/validate_map_quality.py` 对前两者设有 ≥22 的回归下限。若修改采样或简化阈值，需重新依次运行 `build_preqin_polities.py`、`export_culture_inputs.js`、`build_gapfix.py`、`build_culture.py`，再复查 `validate_preqin.py`、`validate_gapfix.py`、`validate_map_quality.py`。`tools/quality_smoke.js` 在真实 Chrome 中验证开缝补片已并入绘制政权、小封国折点数、1911 年高倍/概览 LOD 切换以及县级标签不再重复。
 
 `validate_admin_data.py` 会检查：
 
@@ -181,7 +187,9 @@ node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 8000 1440,900
+node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 1440,900
 node tools/validate_neighbor_scope.js .
+py tools/validate_map_quality.py .
 ```
 
 `docs/` 下的截图即用此工具从实际页面生成。任何构建工具都无法替代浏览器人工验收；发布前请用真实鼠标与触摸设备完整走一遍交互。

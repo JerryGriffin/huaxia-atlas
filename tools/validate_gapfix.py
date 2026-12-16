@@ -68,7 +68,8 @@ def main():
     for phase in phases:
         key = "%s@%s" % (phase["key"], phase["f"])
         recs = gapfix.get(phase["period"], {}).get(key, [])
-        merged = [as_shape(f["g"]).buffer(0) for f in phase["po"]]
+        original = [as_shape(f["g"]).buffer(0) for f in phase["po"]]
+        merged = list(original)
         for rec in recs:
             patches += 1
             idx = rec["i"]
@@ -81,6 +82,15 @@ def main():
             pg = as_shape(rec["g"])
             if pg.is_empty or not pg.is_valid:
                 errors.append((phase["period"], key, "invalid patch", rec["n"]))
+            # A patch must occupy genuinely empty land.  Interior rings of a
+            # union can enclose an island belonging to another component (the
+            # old 晋/鲜虞 1.30 deg hole bug), so check every patch against every
+            # source polygon, not just its target.
+            for j, gj in enumerate(original):
+                ov = pg.intersection(gj).area
+                if ov > 0.02:
+                    errors.append((phase["period"], key, "patch overlaps feature",
+                                   rec["n"], phase["po"][j]["n"], round(ov, 3)))
             merged[idx] = unary_union([merged[idx], pg])
         union = unary_union(merged).intersection(land)
         for poly in polygons_of(union):

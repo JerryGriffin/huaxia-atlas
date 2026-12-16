@@ -111,12 +111,21 @@ def clean(g, simplify=0.025, min_area=0.02):
     return g.buffer(0) if not g.is_valid else g
 
 
-def blob(lon, lat, rx, ry, seed=0, n=12):
-    """Irregular rounded polygon used only for small schematic fiefs."""
+def blob(lon, lat, rx, ry, seed=0, n=48):
+    """Irregular rounded polygon used only for small schematic fiefs.
+
+    The wobble is a function of the angle, not of the vertex index, and the
+    outline is sampled densely.  Raising ``n`` therefore adds real geometric
+    detail without adding high-frequency zig-zags to the outline.  The old
+    n=12 blobs were visibly polygonal when the map was zoomed in.
+    """
     pts = []
     for i in range(n):
         a = 2 * math.pi * i / n
-        wob = 1 + 0.14 * math.sin((i + seed) * 1.9) + 0.08 * math.cos((i * 2 + seed) * 1.3)
+        wob = (1.0
+               + 0.14 * math.sin(seed * 0.37 + 3.0 * a)
+               + 0.08 * math.cos(seed * 0.23 + 5.0 * a)
+               + 0.03 * math.sin(seed * 0.11 + 9.0 * a))
         pts.append((lon + rx * wob * math.cos(a), lat + ry * wob * math.sin(a)))
     return Polygon(pts)
 
@@ -192,7 +201,7 @@ han_south = clean(han0.intersection(box(110.2, 32.3, 114.0, 35.0)), 0.03, 0.02)
 
 
 def jin_core(cx, cy, rx, ry, seed, with_nanyang=False):
-    g = jin_all.intersection(blob(cx, cy, rx, ry, seed, n=18))
+    g = jin_all.intersection(blob(cx, cy, rx, ry, seed, n=48))
     if with_nanyang:
         g = unary_union([g, han_south])
     return clean(g, 0.035, 0.02)
@@ -210,8 +219,8 @@ qin_spring = unary_union([qin0, hexi])
 # gives the early Spring-and-Autumn phase the same core as late Western Zhou.
 qin_spring_early = qin_wz_late
 
-qi_early = clean(qi0.intersection(blob(119.5, 37.0, 2.6, 1.6, 45, n=16)), 0.03, 0.02)
-qi_mid = clean(qi0.intersection(blob(119.7, 37.0, 3.0, 1.8, 46, n=16)), 0.03, 0.02)
+qi_early = clean(qi0.intersection(blob(119.5, 37.0, 2.6, 1.6, 45, n=48)), 0.03, 0.02)
+qi_mid = clean(qi0.intersection(blob(119.7, 37.0, 3.0, 1.8, 46, n=48)), 0.03, 0.02)
 qi_late = qi0
 
 zheng_early = clean(zheng0.buffer(0.25), 0.025, 0.02)
@@ -228,11 +237,11 @@ chu_mid = clean(affinity.scale(chu0, xfact=0.80, yfact=0.84, origin=(111.8, 31.4
 chu_late = chu0
 
 # Wu and Yue share a wavy boundary rather than a latitude line.
-yue_s = clean(yue0.intersection(blob(120.3, 29.2, 2.6, 1.6, 31, n=18)), 0.03, 0.02)
+yue_s = clean(yue0.intersection(blob(120.3, 29.2, 2.6, 1.6, 31, n=48)), 0.03, 0.02)
 
 
 def wu_core(cx, cy, rx, ry, seed):
-    return clean(yue0.intersection(blob(cx, cy, rx, ry, seed, n=18)).difference(yue_s), 0.03, 0.02)
+    return clean(yue0.intersection(blob(cx, cy, rx, ry, seed, n=48)).difference(yue_s), 0.03, 0.02)
 
 
 wu_early = wu_core(120.3, 31.3, 2.2, 1.3, 32)
@@ -258,7 +267,7 @@ SMALL = {
     "息": blob(114.74, 32.35, 0.42, 0.34, 10),
     "徐": blob(117.40, 34.20, 0.82, 0.58, 11),
 }
-SMALL = {k: clean(v, 0.015, 0.008) for k, v in SMALL.items()}
+SMALL = {k: clean(v, 0.008, 0.008) for k, v in SMALL.items()}
 
 TINT.update({
     "周王畿": "#b08a3e", "周王室": "#b08a3e", "晋": "#b04f3e", "齐": "#2b7270",
@@ -300,7 +309,10 @@ def build_states(items):
     main = []
     rest = []
     for name, geom, role in items:
-        g = clean(geom, 0.025, 0.02)
+        # Keep the dense small-fief outlines made by blob()/SMALL; the old
+        # 0.025 pass reduced them to ~15 angular points before they ever
+        # reached the final cleanup.
+        g = clean(geom, 0.008, 0.008)
         if g is None or g.is_empty:
             print("  ! empty geometry skipped:", name)
             continue
@@ -328,7 +340,10 @@ def build_states(items):
         ordered[i]["g"] = gi
     out = []
     for rec in ordered:
-        g = clean(rec["g"], 0.02, 0.008)
+        # Final cleanup is deliberately finer than the intermediate passes:
+        # the small fief blobs were being reduced back to ~15 angular points
+        # by a 0.02 deg simplification here, undoing the denser sampling above.
+        g = clean(rec["g"], 0.008, 0.008)
         if g is None or g.is_empty:
             print("  ! empty after overlap removal:", rec["n"])
             continue

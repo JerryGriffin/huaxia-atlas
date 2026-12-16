@@ -1,6 +1,6 @@
-# v1.3–v1.17 历史政区、地块与文化圈数据校核记录
+# v1.3–v1.18 历史政区、地块与文化圈数据校核记录
 
-日期：2026-12-16  
+日期：2026-12-16（v1.18 补记 2026-12-17）  
 范围：`data/counties/annual/`（前 221—1911 逐年县治点/府州多边形，100 年一桶分片）与 `annual-index.js`、`slices.js`、`data/counties/parcels-1911.js`（1911 年填色地块）、`assets/js/app.js` 的地块渲染与交互，以及 1912—1948、1949 年后的边界处理。
 
 主要来源：CHGIS V6（[Harvard Dataverse](https://dataverse.harvard.edu/dataverse/chgis_v6)，Fairbank Center for Chinese Studies / 复旦大学历史地理研究中心，2016）；时间序列 GeoJSON 整理参考 [xinpzhan/chgis_visualization](https://github.com/xinpzhan/chgis_visualization)；CHGIS 官方 1820/1911 年切片与 1911 年县级多边形从 Harvard Dataverse 取得；历史地理校核参考谭其骧主编《中国历史地图集》（未使用其扫描件或矢量化数据）。1911 年多边形在构建期用 mapshaper（MPL-2.0）做拓扑清理。
@@ -389,4 +389,56 @@ node tools/cdp_run.js . tools/annual_smoke.js .build/annual-smoke.png 9000 1440,
 
 - 都城按阶段起始年取一个代表点，阶段内部跨过的改都事件（如秦前 350 年迁咸阳、魏前 361 年迁大梁）不会在同一个阶段内逐格切换；需要逐年都城的场合仍应以正史与编年资料为准。
 - 前 403 年以前的都城坐标仍为示意性位置；本版只修正了明确的年代区间错误和都邑落在本国境外的位置错误，没有重做逐国疆域。
+
+## 18. v1.18 地图连通、地块细部与平滑校核
+
+### 18.1 严格检查发现的问题
+
+- **先秦窄缝**：除已补的内环空洞外，相邻政权之间还存在向海岸或外缘敞开的窄空白带。前 1000 年（西周前期）和约前 500 年（春秋晚期）的完整视图都能看到这类未着色通道。
+- **内环空洞误判（真实拓扑错误）**：`build_gapfix.py` 原来把并集的内环整体当作空地。但内环中可能另有岛状政权，例如前 679 年与约前 545 年的晋多边形内环（1.301 平方度）完整包住鲜虞（0.967 平方度）；旧版把整环补进晋后，晋与鲜虞重叠 0.967 平方度。之前的校核只检查合并前政权之间以及补片后残留空洞，没有检查补片是否覆盖其他政权，因此漏报。
+- **先秦小封国缺少细节**：`blob()` 仅采样 12 点，并经过 0.015°、0.025°、0.02° 三次简化；曹、蔡、陈、卫等封国最终只剩约 15 个折点，高倍下呈明显多边形棱角。
+- **1911 年高倍边界折线**：1,971 个县级地块只保存 5% 共享边界简化；在约 38× 的济南府视图中，县界出现长直折线。另据 Shapely 统计，1,971 个县级地块的并集有 18 个内环空洞、共 48.54 平方度；它们全部位于察哈尔、哈密厅、松潘厅等“只有旗/土司/厅级单位、CHGIS 没有县级多边形”的区域，并全部落在 392 个 `prefCells` 之内。这些区域不应伪造县级边界，但府级底块必须能托底；县级地块并集自身不是完整覆盖。
+- **同一县重复标注**：1911 年高倍下，同一县同时有县级地块（`parcel`）和县治点（`county`）两个前沿节点，县名被绘制两次（如“历城县”“齐河县”各出现两次）。
+
+### 18.2 修复
+
+- `tools/build_gapfix.py`
+  - 补片前先从内环中扣除并集内已有的岛状政权；净空洞只在真正没有政权覆盖的陆地上生成。晋/鲜虞的 1.301 平方度误补消失，补片不再覆盖任何源政权。
+  - 对西周、春秋、战国三期增加窄缝闭合：对当前政权并集、陆地与盛清上限处理后的结果做半径 0.8° 的形态学闭运算，只保留与至少两个政权相邻且面积 ≥0.05 平方度的空白通道；闭合后用净空洞算法补掉新围出的内环，并重复该过程至不再新增（最多四轮）。向海或域外大范围敞开的未归属地仍留白。
+  - 当前结果：222 个分期、2,030 处补片、0 目标不匹配、0 无效补片、0 补片覆盖任何源政权、0 残留空洞；其中先秦窄缝闭合 100 处、93.52 平方度。
+- `tools/build_preqin_polities.py`
+  - `blob()` 的起伏改为随角度变化的连续函数，默认采样 48 点；`build_states()` 的中间简化与最终简化都降到 0.008°，不再在中间阶段把封国轮廓削回 15 个折点。曹/蔡/陈/卫在高倍下分别有 24/31/33/35 个折点。
+  - 重新生成 `xizhou.js`、`chunqiu.js`、`zhanguo.js`，并依次重建 `data/gapfix/<period>.js`、`data/culture/<period>.js`。
+- 1911 年地块双级几何
+  - `tools/build_counties.py` 在 5% `g` 之外保存 20% 拓扑清理副本 `gd`，并写入 `lod` 元数据。两版由 mapshaper 分别清理，保留相同要素顺序与共享边界拓扑。
+  - 浏览器 `prepareFeature` 一次准备两套几何；`applyParcelDetail` 在缩放达到 4.5× 时切换到 `gd`，缩回时切回 `g`。地块数据 1,971 个、20% 副本 166,722 个折点，两版均 0 重叠。
+- 1911 年重复县名
+  - `drawLabels` 在同一父亲下已存在 `parcel` 节点时，抑制同名 `county` 点的文字；县治点圆点仍绘制。因此“历城县”在高倍下只出现一次，而不是两次。
+- 未采用的做法
+  - 不为上述 18 处府级空洞生成合成县级边界或泰森多边形。它们由官方 1911 年府级 `prefCells` 托底；在逐层展开中父级多边形始终先绘制，所以县地块层不会在那里出现空白。前 403 年的小封国也没有伪造县级地块；本版只提高其多边形轮廓密度。
+
+### 18.3 校验
+
+```powershell
+node --check assets/js/app.js data/config.js data/counties/annual-index.js
+Get-ChildItem data\culture\*.js, data\gapfix\*.js, data\counties\annual\*.js | ForEach-Object { node --check $_.FullName }
+py tools/validate_preqin.py .
+py tools/validate_gapfix.py .
+py tools/validate_map_quality.py .
+py tools/validate_admin_data.py .
+node tools/cdp_run.js . tools/annual_smoke.js .build/annual-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/culture_smoke.js .build/culture-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/label_smoke.js .build/label-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/style_smoke.js .build/style-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/geo_smoke.js .build/geo-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 1440,900
+```
+
+- 离线：`validate_preqin.py` 通过（23 个阶段、7 组关键年份都邑断言）；`validate_gapfix.py` 通过（2,030 处补片、222 个分期、0 目标不匹配、0 无效补片、0 补片覆盖任何源政权、0 残留空洞）；`validate_map_quality.py` 通过（先秦 23 个分期无 >0.02 平方度重叠；曹/蔡/陈/卫 24/31/33/35 折点；1911 两版地块均无重叠，18 处府级空洞全部由 `prefCells` 覆盖）；`validate_admin_data.py` 通过。
+- 浏览器：9 个烟雾测试全部 `ok: true`、0 FAIL：annual 16、culture 40、label 12、hierarchy 73、interaction 22、style 61、geo 33、neighbor 73、新增 quality 12。quality 测试确认：前 500 年存在 4 处开缝补片且其中一处已并入当前绘制政权；西周小封国折点数为 24/31/33/35；1911 年 1,971 个地块全部具备双级几何；在济南府深钻视图中高倍切换到 20% 几何、缩回概览切回 5% 几何；“历城县”只标注一次。
+- 目视：`docs/preview-xizhou.png`、`preview-chunqiu.png`、`preview-zhanguo-early.png`、`preview-zhanguo-late.png`、`preview-beisong.png`、`preview-ming.png`、`preview-ming-hierarchy.png`、`preview-qing.png`、`preview-1911.png`、`preview-1911-county.png` 已由最终构建重新截图；前 1000 年、前 500 年的窄空白带已显著收缩，封国轮廓与县级边界在放大后不再呈明显长折线，1911 年同一县的重复标签消失。
+- 证据边界：闭运算只在先秦三个时期使用，半径 0.8° 是用于消除可见断裂的制图阈值，不是史料边界；被填补的通道归属由相邻政权共享边界长度决定，仍是示意性归属。1911 年双级几何仍来自同一套 CHGIS 官方多边形；20% 副本只提高轮廓密度，不改变要素归属。18 处府级空洞没有县级多边形，不应据此宣称 1911 年县级地块已 100% 覆盖全部县级单位。
 

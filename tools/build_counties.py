@@ -8,7 +8,9 @@ The two official slices (1820 and 1911) are kept separately because they have
 fuller point coverage and parent fields.
 
 The 1911 county/prefecture cells are read from the mapshaper-cleaned files in
-.build/ref/ and written to data/counties/parcels-1911.js.  The 1911 county
+.build/ref/ and written to data/counties/parcels-1911.js.  Each county parcel
+also carries a 20% topology-cleaned copy in `gd`; the browser uses the 5% copy
+for overview frames and swaps to the dense copy at close zoom.  The 1911 county
 seats themselves remain points; the cell layer is a separate, real-polygon
 layer.  No Voronoi or nearest-point geometry is created.
 """
@@ -184,12 +186,35 @@ def load_cleaned_1911():
             out.append(item)
         return out
 
-    parcels = compact(read('1911_counties_clean_5pct.geojson'), True)
+    parcel_src = read('1911_counties_clean_5pct.geojson')
+    parcels = compact(parcel_src, True)
+    detail_src = read('1911_counties_clean_20pct.geojson')
     pref_cells = compact(read('1911_prefs_clean.geojson'), False)
-    print('cleaned 1911 parcels', len(parcels), 'prefCells', len(pref_cells))
+    # v1.18: keep a second, denser topology-cleaned version of each parcel.
+    # The browser uses the 5% copy for overview/drag frames and switches to
+    # this 20% copy when the user is zoomed in, where 5% outlines looked
+    # angular.  Both files were simplified by mapshaper with shared-boundary
+    # topology, so no plot gains a gap or overlap by carrying both.
+    if len(detail_src) != len(parcels):
+        raise SystemExit('1911 detail coverage mismatch: %d vs %d' % (len(detail_src), len(parcels)))
+    detailed = 0
+    for item, f, d in zip(parcels, parcel_src, detail_src):
+        dp = d.get('properties') or {}
+        sp = f.get('properties') or {}
+        if (dp.get('n'), dp.get('p')) != (sp.get('n'), sp.get('p')):
+            raise SystemExit('1911 detail feature order mismatch near %s' % sp.get('n'))
+        try:
+            dg = geometry_to_g(shape(d['geometry']), 6)
+        except Exception:
+            dg = None
+        if dg is not None:
+            item['gd'] = dg
+            detailed += 1
+    print('cleaned 1911 parcels', len(parcels), 'detailed', detailed, 'prefCells', len(pref_cells))
     return {
         'src': 'CHGIS V6 / mapshaper clean',
         'year': 1911,
+        'lod': {'overview': '5pct', 'detail': '20pct'},
         'parcels': parcels,
         'prefCells': pref_cells,
     }

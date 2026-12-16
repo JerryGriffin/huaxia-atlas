@@ -1,4 +1,4 @@
-﻿/* =========================================================
+/* =========================================================
    禹迹 · 华夏历代舆图  —  application
    ========================================================= */
 (function () {
@@ -347,14 +347,13 @@
     let s = 0; for (let i = 0; i < d.length; i++) { const a = d[i], b = d[(i + 1) % d.length]; s += a[0] * b[1] - b[0] * a[1]; }
     return Math.abs(s) / 2;
   }
-  function prepareFeature(f) {
-    if (!f || f._prepared) return f;
+  function featureGeometryOf(f, g) {
     let polys = [];
-    if (Array.isArray(f.g)) {
-      polys = f.g.map(function (ring) { return [ring]; });
-    } else if (f.g) {
-      if (f.g.t === 'Polygon') polys = [f.g.c];
-      else if (f.g.t === 'MultiPolygon') polys = f.g.c;
+    if (Array.isArray(g)) {
+      polys = g.map(function (ring) { return [ring]; });
+    } else if (g) {
+      if (g.t === 'Polygon') polys = [g.c];
+      else if (g.t === 'MultiPolygon') polys = g.c;
     }
     const P = [];
     let bl = [Infinity, Infinity, -Infinity, -Infinity];
@@ -381,21 +380,60 @@
       }
       P.push(pp);
     }
+    return { polys: polys, P: P, bl: bl, bp: bp, area: areaLon, maxSeg: maxSeg };
+  }
+  function adoptFeatureGeometry(f, d) {
+    f._polysLon = d.polys; f._polysP = d.P; f._bl = d.bl; f._bp = d.bp;
+    f._area = d.area; f._maxSeg = d.maxSeg;
+  }
+  function prepareFeature(f) {
+    if (!f || f._prepared) return f;
     let anchor = f.a || f.c || f.xy;
-    // Point-only historical features carry no polygon. Give them a usable
-    // bounding box so view culling and label placement work unchanged.
-    if (!P.length && anchor) {
-      const q = project(anchor[0], anchor[1]);
-      bl = [anchor[0], anchor[1], anchor[0], anchor[1]];
-      bp = [q[0], q[1], q[0], q[1]];
-    } else if (!anchor && isFinite(bl[0])) {
-      anchor = [(bl[0] + bl[2]) / 2, (bl[1] + bl[3]) / 2];
+    if (f.g) {
+      // 1911 parcels carry a dense, topology-clean 20% copy in `gd`; the base
+      // 5% copy is kept for overview frames.  Both are prepared once here and
+      // swapped without rebuilding the hierarchy when the zoom level crosses
+      // PARCEL_DETAIL_MIN_ZOOM.
+      f._geomBase = featureGeometryOf(f, f.g);
+      if (f.gd) f._geomDetail = featureGeometryOf(f, f.gd);
+      adoptFeatureGeometry(f, f._geomBase);
+      if (!anchor && isFinite(f._bl[0])) {
+        anchor = [(f._bl[0] + f._bl[2]) / 2, (f._bl[1] + f._bl[3]) / 2];
+      }
+    } else {
+      // Point-only historical features carry no polygon. Give them a usable
+      // bounding box so view culling and label placement work unchanged.
+      const bl = [Infinity, Infinity, -Infinity, -Infinity];
+      const bp = [Infinity, Infinity, -Infinity, -Infinity];
+      if (anchor) {
+        const q = project(anchor[0], anchor[1]);
+        bl[0] = bl[2] = anchor[0]; bl[1] = bl[3] = anchor[1];
+        bp[0] = bp[2] = q[0]; bp[1] = bp[3] = q[1];
+      }
+      f._geomBase = { polys: [], P: [], bl: bl, bp: bp, area: 0, maxSeg: 0 };
+      adoptFeatureGeometry(f, f._geomBase);
     }
-    f._polysLon = polys; f._polysP = P; f._bl = bl; f._bp = bp; f._area = areaLon; f._maxSeg = maxSeg;
     f._anchor = anchor || null;
     f._prepared = true;
     return f;
   }
+  // 1911 only: at closer zooms the 5% shared-boundary simplification becomes
+  // visibly angular.  Swap in the 20% topology-clean copy of every parcel
+  // (both copies were simplified together by mapshaper, so shared borders still
+  // coincide at every zoom and no gap opens up while changing LOD).
+  const PARCEL_DETAIL_MIN_ZOOM = 4.5;
+  function applyParcelDetail(zoom) {
+    const cd = state.countyData;
+    if (!cd || !cd.bounds || !cd.bounds.length) return;
+    const useDetail = zoom >= PARCEL_DETAIL_MIN_ZOOM;
+    if (state._parcelDetailOn === useDetail) return;
+    state._parcelDetailOn = useDetail;
+    for (let i = 0; i < cd.bounds.length; i++) {
+      const b = cd.bounds[i];
+      if (b._geomDetail) adoptFeatureGeometry(b, useDetail ? b._geomDetail : b._geomBase);
+    }
+  }
+
   function preparePhase(ph) {
     if (!ph) return ph;
     if (ph._prepared) return ph;
@@ -1993,6 +2031,7 @@
     const zoom = getZoomFactor();
     const phase = state.phase, period = state.period, layers = state.layers;
     const gc = state.geo;
+    applyParcelDetail(zoom);
 
     // water
     ctx.fillStyle = '#d9d5c6'; ctx.fillRect(0, 0, w, h);
@@ -2769,6 +2808,17 @@
       const hv = getHierView();
       const isModern = state.countyKey === 'modern';
       const cul = phase && phase.cul;
+      // v1.18: a 1911 county has both a polygon node (`parcel`) and a seat
+      // point node (`county`) with the same name under the same prefecture.
+      // Labelling both put two identical place names next to each other at
+      // high zoom.  The polygon already carries the name; suppress the point's
+      // text (its seat marker is still drawn) whenever its parcel is present.
+      const parcelLabelKeys = new Set();
+      hv.frontier.forEach(function (node) {
+        if (node.kind === 'parcel' && node.feature) {
+          parcelLabelKeys.add(((node.parent && node.parent.n) || '') + '|' + unitBaseName(node.n));
+        }
+      });
       hv.frontier.forEach(function (node) {
         if (!node.point && node.feature && node.feature._polysP && node.feature._polysP.length) {
           polyIndex.set(node, polyOrder.length);
@@ -2803,6 +2853,8 @@
           });
         } else if (node.kind === 'county' || node.kind === 'parcel') {
           if (zoom < (isModern ? 2.55 : 2.75)) return;
+          if (node.kind === 'county' &&
+              parcelLabelKeys.has(((node.parent && node.parent.n) || '') + '|' + unitBaseName(node.n))) return;
           const f = node.feature, anchor = node.anchor;
           if (!anchor) return;
           let sw = Infinity, sh = Infinity;
