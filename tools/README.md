@@ -32,6 +32,7 @@
 │  ├─ County_Level/*.geojson、Provinces/*.geojson   （tsycstang/china_geojson）
 │  └─ twCounty2010.geo.json                         （LuLuSaBee/TW-County-GeoJson）
 ├─ out/                           custom_polities.json（由 build_custom_polities.py 生成）
+├─ external/                      Hartwell v5 府级切片：hartwell{741,1080,1200,1391}_p.{shp,shx,dbf,prj}（来源见下）
 ├─ jsm/                           江山时序构建产物 js__atlas_boot.js、js__atlas_snapshots.js、js__map_data.js
 └─ pylib/                         Python 依赖：shapely、pyshp
 ```
@@ -57,7 +58,7 @@ mapshaper 的 `clean` 会去除重复几何与碎片、修复重叠。v1.19 起 
    - 从 Harvard Dataverse 下载 `v6_1911_cnty_pts_utf.zip`、`v6_1911_pref_pts_utf.zip`、`v6_1911_cnty_pgn_utf.zip`、`v6_1820_cnty_pts_utf.zip`、`v6_1820_pref_pts_utf.zip`，解压到 `.build/raw/extracted/` 下的上述目录；
    - 从 `xinpzhan/chgis_visualization` 下载 `pref_polygons.geojson`、`county_points.geojson`、`pref_points.geojson` 到 `.build/raw/`；
    - 准备 `.build/ref/` 下四个 1911 清理输入/输出（见上文说明与 mapshaper 命令）。
-3. **准备江山时序、Historical Basemaps、Natural Earth、DataV/现行区划资料**，放入 `.build/jsm/`、`.build/hbm/`、`.build/ne/`、`.build/modern/`。这几项的原始来源见根目录 `README.md` 和 `THIRD_PARTY_NOTICES.md`。
+3. **准备江山时序、Historical Basemaps、Natural Earth、DataV/现行区划资料**，放入 `.build/jsm/`、`.build/hbm/`、`.build/ne/`、`.build/modern/`。这几项的原始来源见根目录 `README.md` 和 `THIRD_PARTY_NOTICES.md`。另从 Harvard Dataverse 下载 Hartwell GIS v5（`doi:10.7910/DVN/29302` 的 `v5_Hartwell_2010.zip`，约 81 MB），解压 `v5_Hartwell/v5_{0741,1080,1200,1391}_chin_chn_*_p.{shp,shx,dbf,prj}` 并复制到 `.build/external/`，分别命名为 `hartwell{741,1080,1200,1391}_p.*`；该压缩包与 shapefile 不入库。
 4. 按顺序运行：
 
 ```powershell
@@ -73,11 +74,16 @@ node tools/export_culture_inputs.js .
 py tools/build_gapfix.py .
 py tools/build_region_gap_labels.py .
 py tools/build_culture.py .
+node tools/export_hartwell_inputs.js .
+py tools/build_hartwell_fills.py .
+py tools/validate_hartwell_fills.py .
 ```
+
+`export_hartwell_inputs.js` 与 `build_hartwell_fills.py` 只读取已经生成的 `data/polities/*.js`、`data/counties/annual/` 以及 `.build/external/` 中解压出的 Hartwell v5 府级 shapefile。它们为 5 个有合适切片的阶段生成 `data/hartwell-fills/<bucket>.js`：唐 739—755 与 758—763 用 741 切片，北宋 1073—1104 用 1080 切片，南宋/金 1142—1206 用 1200 切片，明 1389—1407 用 1391 切片。Hartwell 原始文件来自 Harvard Dataverse `doi:10.7910/DVN/29302`（`v5_Hartwell_2010.zip` 中的 `v5_Hartwell/v5_{0741,1080,1200,1391}_chin_chn_*_p.{shp,shx,dbf,prj}`，复制为 `.build/external/hartwell{741,1080,1200,1391}_p.*`）；raw 包不入库。重建后运行 `py tools/validate_hartwell_fills.py .` 与 `node tools/cdp_run.js . tools/hartwell_fill_smoke.js .build/hartwell-fill-smoke.png 9000 1440,900`。
 
 `build_gapfix.py`、`build_region_gap_labels.py` 与 `build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它们只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。顺序必须是先 `build_gapfix.py` 再 `build_culture.py`：已归属到中国境内政权的空洞补片也要并入文化圈几何。`build_region_gap_labels.py` 只输出缺环的政权名锚点，不修改几何，可在 gapfix 后随时重建；重建后运行 `py tools/validate_region_gaps.py .`。
 
-> **不要再用泰森多边形补县界或府州界。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除；`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）也一并废弃。`build_counties.py` 现在输出：逐年 CHGIS 县治点、府州多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
+> **不要用泰森多边形补县界、府州界或政权面。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除，`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）已废弃；v1.24 曾尝试的府治点 Voronoi 示意补全也已整批撤回。府州缺环只在 `build_hartwell_fills.py` 中使用 Hartwell GIS v5 已发布的真实府级多边形补齐并明确标注来源；不得以任何形式用算法生成替代边界。`build_counties.py` 输出逐年 CHGIS 县治点、CHGIS 府州真实多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
 
 ## 各脚本说明
 
@@ -88,6 +94,9 @@ py tools/build_culture.py .
 | `validate_preqin.py` | `data/polities/xizhou.js`、`chunqiu.js`、`zhanguo.js` | 离线复核 23 个先秦阶段、都邑与所属政权的位置关系（容差 0.05°）及关键年份都城年代断言；失败非零退出 |
 | `build_polities.js` | `custom_polities.json`、`.build/jsm/*` | `data/polities/*.js`（22 个时期的分阶段政权、并立政权、周边、道/路/省轮廓） |
 | `export_culture_inputs.js` | `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js` | `.build/culture-input/`（分期政权/区域几何、陆地、台港澳现行轮廓） |
+| `export_hartwell_inputs.js` | `data/config.js`、`data/polities/*.js`、`data/counties/annual-index.js`、`data/counties/annual/*.js` | `.build/hartwell-input/input.json`（5 个目标阶段的高级政区面及对应年桶的府治点/CHGIS 府州面） |
+| `build_hartwell_fills.py` | `.build/hartwell-input/input.json`、`.build/external/hartwell{741,1080,1200,1391}_p.{shp,shx,dbf,prj}`（Hartwell v5，Big5 属性，Xian80 GK Zone 19） | `data/hartwell-fills/<bucket>.js`：只在当年 CHGIS 府治点无 CHGIS 面时，把包含它且距其最近的 Hartwell 真实府级面裁到高级政区余域后补出；要素带 `hartwell:1`、`hy`、`hsrc`；不改写 CHGIS 源几何，不用 Voronoi，不推断县治父级 |
+| `validate_hartwell_fills.py` | `.build/hartwell-input/input.json`、`data/hartwell-fills/*.js` | 校验来源字段、几何/环闭合、锚点落在对应高级政区内，以及 742/760/1080/1200/1391 年同一高级政区裁剪后补全面与 CHGIS 真实面、彼此之间的重叠面积 |
 | `build_gapfix.py` | `.build/culture-input/`（分期政权几何、陆地） | `data/gapfix/<period>.js`：修补全部源数据空洞（仅限盛清上限内）；按相邻关系择优归属中国境内成员（份额≥50%）或邻国；220 年川西、230 年北疆、1420 年哈密等空洞均补为连续领土 |
 | `build_region_gap_labels.py` | `.build/culture-input/`（分期政权几何、高级政区几何、陆地） | `data/regiongaps/<period>.js`：对缺失高级政区多边形的政权缺口碎片（≥0.5 平方度，且未被其他最高级政权覆盖）只写政权名标注锚点；不生成多边形或边界 |
 | `build_culture.py` | `.build/culture-input/` 与 `data/gapfix/<period>.js` | `data/culture/<period>.js`（逐分期并合中国境内政权的完整领土与已补空洞、裁到陆地的文化圈几何与成员） |
@@ -106,6 +115,7 @@ py tools/build_culture.py .
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
 | `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、高级政区缺环的政权名标注与父级命中回退 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
+| `hartwell_fill_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData`、`.place-card` | 校验 Hartwell v5 补全：742 年河南道 33 个府州面（28 个 Hartwell 补全）、760 年山南西道 14 个 Hartwell 补全面、来源字段/卡片标明 Hartwell 切片、CHGIS `prefBounds` 不变、补全面不认领无父县治、1080/1200/1391 使用对应切片（24 项） |
 | `audit_chgis_years.js` | `.build/raw/` CHGIS 原始 GeoJSON、`data/counties/annual/`（Node 离线） | 对 -221—1911 共 2,132 个历年做计数与记录级对照，统计县治/府州/府治点的缺失、源内重复与展示层去重结果；写入 `docs/CHGIS_YEAR_AUDIT.md` |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
@@ -134,6 +144,13 @@ py tools/build_culture.py .
 - `prefCells`：386 个 canonical 1911 府州底块，字段 `n`、`k`、`xy`、`g`。v1.19 起不再直接使用混合别名清理后的 `1911_prefs_clean.geojson`：`build_counties.py` 对 394 个活跃 1911 府级源多边形按“官方 `pgn_1911_*` 切片（47 个）→官方 1911 府治名称/类型匹配的时间序列→其余活跃补缺”的优先级重建；同组小面优先，后到面被更高优先级覆盖后仅剩 <1.5% 且与已保留面相邻的碎面并入最近 canonical 面（8 个别名/重复面），最后保留旧清理层 1.02 平方度覆盖包络（1462 处细条并入最近单元）。v1.20 再闭合陆上微缝，386 个单元无内部重叠、无坍缩面且府级覆盖不缩小（水体主导孔洞保留）。1911 县级地块并集内仍有 18 处府级空白（察哈尔、哈密厅、松潘厅等只有旗/土司/厅级单位、没有县级多边形），由 `fallbackCells` 显式托底。
 - `fallbackCells`（v1.20）：385 个「未分县」余域，字段 `n`、`k:'未分县'`、`p`、`pi`、`xy`、`g`，较大者另有 `gd`。每项几何为同一 `prefCells[pi]` 扣除本府 `pi` 县级地块后的余域（保留最大连通块 ≥0.0005 平方度）；边界继承府/县源边界，不是重造县界。县级地块与余域在父府内分区，浏览器展开时都作为子节点显示。
 - 顶层 `lod` 为 `{"overview":"5pct","detail":"20pct"}`。浏览器只在 1911 年及其民国暂用基准年份懒加载此文件；`prepareFeature` 同时准备 `g` 与 `gd` 两套顶点，缩放达到 4.5× 时把地块的显示几何换成 `gd`，缩回时换回 `g`（`applyParcelDetail`）。县级地块没有「由点生成」的几何；它们来自官方多边形并经过 mapshaper 清理。
+
+`data/hartwell-fills/<bucket>.js` 的 `window.AtlasData.hartwellFills[bucketId]` 保存 Hartwell GIS v5 府级补全要素（仅 5 个目标阶段；其余桶为空数组，仍需文件存在）：
+
+- 字段：`n`、`k`（取当年 CHGIS 府治记录）、`b`/`e`（有效年段，含端点）、`xy`（CHGIS 府治点锚）、`g`（WGS84 `Polygon/MultiPolygon`，由 Hartwell v5 府级面裁到 CHGIS 高级政区面、再扣除同区 CHGIS 真实府州面得到）、`hartwell: 1`、`hy`（Hartwell 切片年 741/1080/1200/1391）、`hsrc: 'Hartwell GIS v5'`。跨桶年段复制到每个覆盖桶；构建期按相同几何合并相邻年段（合并前 2,105 → 855 个要素，1,143 条桶副本，约 6.3 MB）。
+- 目标阶段与切片：`s_tang_a5` 739—755 → 741；`s_tang_b0b` 758—763 → 741（最近的唐切片，卡片明确写 741 年切片）；`s_beisong_b1` 1073—1104 → 1080；`s_nansong_a` 1142—1206 → 1200；`s_ming_a0` 1389—1407 → 1391。没有 1290 年府级切片，元阶段不补。选择规则为：对每个 Hartwell 多边形，取其内部距质心最近的当年有效府治点；仅当该点没有同来源 CHGIS 府州面时，才把该 Hartwell 多边形写入；同一高级政区/年段内后用的 Hartwell 多边形会扣除已用部分（消除 1080 源内约 1.4 平方度的自重叠）。
+- 运行期：`ensureYearData` 按桶加载 `data/hartwell-fills/<bucket>.js`；`buildAnnualView` 将其与 CHGIS `prefPolys` 合并、按年段过滤，CHGIS 面在重名时优先；Hartwell 要素不写入 `countyMeta.prefBounds`，另计 `countyMeta.hartwellFills`；卡片/悬停标「Hartwell v5 补全」及 `hy`，资料卡注明来源。`buildHierarchy` 只用非 Hartwell 面做县治父级回退，Hartwell 补全面不认领无父县治。`py tools/validate_hartwell_fills.py .` 校验来源/几何/环/锚点与同区裁剪后重叠。
+- **不是逐年精确边界**：Hartwell 是 741/1080/1200/1391 静态学术切片，按现代县界单元近似拼合并简化，且 758—763 用 741 近邻；卡片和文档必须保留切片年份与来源，不把它说成 CHGIS 时间序列。Hartwell 同样没有覆盖或代表点已有 CHGIS 面的区域保持原缺环；道/路/省面缺失与其它阶段不受影响。
 
 `data/culture/<period>.js` 的 `window.AtlasCulture[periodId]` 按 `phase.key + '@' + phase.f` 分期保存：
 
@@ -204,12 +221,14 @@ node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000
 node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/hartwell_fill_smoke.js .build/hartwell-fill-smoke.png 9000 1440,900
 node tools/validate_neighbor_scope.js .
 py tools/validate_map_quality.py .
+py tools/validate_hartwell_fills.py .
 ```
 
 `docs/` 下的截图即用此工具从实际页面生成。任何构建工具都无法替代浏览器人工验收；发布前请用真实鼠标与触摸设备完整走一遍交互。
 
 ## 许可提醒
 
-CHGIS 衍生素材（历史 `data/counties/annual/`、`parcels-1911.js` 中的治点、府州多边形与 1911 年县级地块）不得再分发或商用。`tools/` 的存在不构成对 CHGIS 原始数据的再授权；重建时请自行从 Harvard Dataverse 获取原始数据并遵守其条款。详见项目根目录 `THIRD_PARTY_NOTICES.md`。
+CHGIS 衍生素材（历史 `data/counties/annual/`、`parcels-1911.js` 中的治点、府州多边形与 1911 年县级地块）及其 Hartwell GIS v5 衍生补全（`data/hartwell-fills/`）均受各自学术/非商业条款约束，不得商用或超出许可再分发。`tools/` 的存在不构成对 CHGIS 或 Hartwell 原始数据的再授权；重建时请自行从 Harvard Dataverse 获取原始数据并遵守其条款。详见项目根目录 `THIRD_PARTY_NOTICES.md`。

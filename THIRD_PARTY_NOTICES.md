@@ -1,6 +1,6 @@
 # 第三方数据、代码与授权说明
 
-本项目（「禹迹 · 华夏历代舆图」，下称「本项目」）的原创代码与自行整理的数据采用 **GPL-3.0**（见 `LICENSE`）。但本项目包含若干第三方数据及由其派生的内容，其授权条件各不相同；其中 **CHGIS V6 衍生素材不得再分发**。使用、复制、修改或公开本项目前，请仔细阅读以下说明。
+本项目（「禹迹 · 华夏历代舆图」，下称「本项目」）的原创代码与自行整理的数据采用 **GPL-3.0**（见 `LICENSE`）。但本项目包含若干第三方数据及由其派生的内容，其授权条件各不相同；其中 **CHGIS V6 衍生素材不得再分发**，**Hartwell GIS v5 衍生的府州补全按 CC BY-NC-SA 署名—非商业—相同方式共享保留**。使用、复制、修改或公开本项目前，请仔细阅读以下说明。
 
 ---
 
@@ -25,7 +25,7 @@
   - 本项目（尤其 `data/counties/annual/`、`data/counties/parcels-1911.js`）只能在**个人学习、学术研究、非商业展示**范围内使用；
   - **不得公开再分发**本项目整体或其中 CHGIS 衍生素材（包括上传至公开仓库、网盘、网站、应用商店、数据集、论文附件等）；
   - 如需公开部署、商业使用或再分发，请先删除全部 CHGIS 衍生素材（`data/counties/annual/`、`data/counties/parcels-1911.js` 及其任何再加工版本），并自行向 CHGIS / Harvard Dataverse 取得授权或替换为其他合法数据；
-  - CHGIS 不保证数据在所有时期和地区的完整性与准确性；本项目对派生字段、边界简化、投影换算与任何错误负责，不代表 CHGIS。CHGIS 也明确提示，其早期府州多边形存在大量缺环；本项目对这些缺环不作算法填补。
+  - CHGIS 不保证数据在所有时期和地区的完整性与准确性；本项目对派生字段、边界简化、投影换算与任何错误负责，不代表 CHGIS。CHGIS 也明确提示，其早期府州多边形存在大量缺环；v1.24 曾用府治点作 Voronoi 示意补全，因不是真实来源已整批撤回；v1.25 仅在部分有切片的阶段用下述 Hartwell GIS v5 已发布的府级真实多边形补缺，不对 CHGIS 缺环作任何算法填补或改写。
 - **引用建议**：
   > CHGIS, Version: 6. (c) Fairbank Center for Chinese Studies of Harvard University and the Center for Historical Geographical Studies at Fudan University, 2016.
 
@@ -78,12 +78,20 @@
 - 构建期使用 **mapshaper**（MPL-2.0）清理 1911 年多边形；mapshaper 本身不随站点分发，运行时不包含其代码。经其处理输出的 CHGIS 衍生数据仍受 CHGIS V6 条款约束。
 - 由于项目整体包含 CHGIS 衍生素材，**「整体项目」的再分发仍受 CHGIS 非再分发条款限制**；GPL-3.0 仅适用于原创代码与可分离的原创数据部分。
 
-## 9. 免责声明
+## 9. Hartwell China Historical GIS v5
 
-- 本项目的历史政权边界、高层区域轮廓、都邑位置与文化圈范围仍为概略性复原；府州多边形与 1911 年县级/府州地块有 CHGIS 来源，但也经过简化、拓扑清理且存在缺环。全部内容均存在误差与争议处理，**不得作为学术论文、教科书、法律文件、现实边界主张或官方立场的依据**。
+- **来源与引用**：Hartwell China Historical GIS, CHGIS Version 5 (2010), (c) Harvard Fairbank Center for Chinese Studies and Fudan University Center for Historical Geography. Harvard Dataverse, doi: [10.7910/DVN/29302](https://doi.org/10.7910/DVN/29302)。数据包内 `README_V5_HARTWELL_DATA.txt` 标注授权为 CC3 Attribution – NonCommercial – ShareAlike（署名—非商业—相同方式共享）。
+- **本项目使用的文件**：`v5_Hartwell_2010.zip` 中 `v5_Hartwell/v5_{0741,1080,1200,1391}_chin_chn_*_p` 府级 shapefile（Xian 1980 GK Zone 19，Big5 属性）。原始压缩包与 shapefile 位于 `.build/external/`，**未随项目分发**。
+- **本项目生成的衍生内容**：`data/hartwell-fills/<bucket>.js`（855 个去重补全要素，1,143 条年度桶副本，约 6.3 MB）及其页面显示/标签/悬停卡片。几何由 Hartwell 府级多边形反投影到 WGS84、裁到同年 CHGIS 高级政区面并扣除已有 CHGIS 府州面后得到，仅用于唐 739—763、北宋 1073—1104、南宋/金 1142—1206、明 1389—1407 五个阶段；唐 758—763 使用最近的 741 切片。要素名称、类型与层级取当年 CHGIS 府治记录，边界来源及切片年份在页面标明。
+- **条款**：Hartwell 衍生部分仅限学术研究、非商业展示，并按 CC BY-NC-SA 署名—非商业—相同方式共享保留；不得商用或超范围再分发。本项目不因打包而对该数据授予 GPL-3.0 许可。重建时请自行从 Harvard Dataverse 获取原始数据并遵守其条款。
+- **说明**：Hartwell GIS 由现代县级行政单元拼接近似历史区域，几何经过简化，不能视为逐年精确或经考古/史料逐段证实的边界；部分 Hartwell 多边形存在重叠，本项目在实现补全时按同一高级政区/年段顺序裁剪。Hartwell 数据与 CHGIS 时间序列来源、方法不同，不能用来宣称 CHGIS 已被修正。
+
+## 10. 免责声明
+
+- 本项目的历史政权边界、高层区域轮廓、都邑位置与文化圈范围仍为概略性复原；府州多边形与 1911 年县级/府州地块有 CHGIS 来源，部分阶段另有 Hartwell GIS v5 来源，均经过简化与拓扑处理且存在缺环。全部内容均存在误差与争议处理，**不得作为学术论文、教科书、法律文件、现实边界主张或官方立场的依据**。
 - 本项目不代表 CHGIS、Harvard University、Fudan University、江山时序、Historical Basemaps、DataV 或其关联机构的观点或认可。
 - 使用者应自行遵守所在地法律、数据来源条款与学术规范；因使用或再分发本项目产生的任何责任由使用者承担。
 
 ---
 
-最后更新：2026-12-16（v1.15：县级数据按 100 年分桶、文化与空洞修补按时期分片，CHGIS 衍生内容范围不变）
+最后更新：2026-12-18（v1.25：新增 Hartwell GIS v5 府级补全，CHGIS 源数据不改写）

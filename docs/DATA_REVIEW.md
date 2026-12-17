@@ -667,5 +667,40 @@ node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000
 - 县治落在所有中国政权外的 8,824 个实例、4,013 个仅点府治和 1,600 个非政区面仍按源数据留白或不纳入层级，未用最近政权/最近府治强行挂接。742 年只有 1 个县治记录如此（外喻部），但唐的 13 道 vs 15 道、都护府属面缺失是先天的源数据缺件，v1.23 未改变。
 - 《中国历史地图集》是选定年份的参考图集，不是逐年图集；“逐年对照谭图”在方法上不成立。要做严格的逐年边界对照，需要先把谭图各图幅逐幅矢量化并赋予年份，或取得带起讫年的权威高级政区矢量；本项目当前没有这类数据，因此不能宣称“完全正确”。
 
+## 24. v1.25 Hartwell GIS v5 府州补全（v1.24 示意补全撤回）
+
+### 24.1 背景与来源
+
+- v1.24 曾按当年府治点用 Voronoi 划分高级政区余域来“补全”CHGIS 府州缺环；该方案不是真实历史来源，已整批撤回（文件、数据、工具、预览图均未保留）。随后依据“可在网络上寻找其他权威源填补，优先保证成果中无[自造]多边形”的要求，改用 **Hartwell China Historical GIS v5**（CHGIS V5，2010；Harvard Fairbank Center for Chinese Studies 与 Fudan University Center for Historical Geography；Harvard Dataverse `doi:10.7910/DVN/29302`）。
+- 实际使用的数据包为 `v5_Hartwell_2010.zip` 中 `v5_Hartwell/v5_{0741,1080,1200,1391}_chin_chn_*_p` 府级 shapefile（Xian 1980 GK Zone 19，Big5 属性）；原始包未入库，构建时从 Dataverse 用带浏览器 UA 的 HTTP 范围请求获取所需成员。四个切片分别有 339、410、398、305 个多边形。
+- Hartwell v5 是真实已发布的学术 GIS：其方法是用 1990 年代现代县级单元“同位”拼合历史府州，再经简化；它不是逐年实测或逐段史料确证的界线。v5 数据包 README 标注授权为 CC3 Attribution–NonCommercial–ShareAlike；本项目只在非商业展示中派生使用并逐处署名。补充说明：742 年唐等 CHGIS 高级政区（道）本身无面的缺环不在本次补全范围，`data/regiongaps/<period>.js` 继续标注。
+
+### 24.2 处理规则
+
+- 目标阶段与切片：唐 `s_tang_a5`（739—755）→ 741；唐 `s_tang_b0b`（758—763）→ **741（最近的唐切片，并非 758—763 的逐年边界）**；北宋 `s_beisong_b1`（1073—1104）→ 1080；南宋/金 `s_nansong_a`（1142—1206）→ 1200；明 `s_ming_a0`（1389—1407）→ 1391。Hartwell 1290 只有路/省层而无全国府级层，元阶段不补；其他时期无适用切片，不补。
+- `tools/export_hartwell_inputs.js` 导出这 5 个阶段的 `rg` 面以及对应年度桶的 CHGIS `prefSeats`/`prefPolys`。`tools/build_hartwell_fills.py` 反投影 Hartwell 府级面到 WGS84，对每个阶段按府治点与 CHGIS 府州面起讫年切分年段；在每段、每个高级政区内：
+  1. 取用该高级政区内的当年有效 CHGIS 府治点与 CHGIS 府州面；
+  2. 对每个 Hartwell 多边形，将内部当年有效府治点按到多边形质心的距离最近者作为代表；
+  3. 若代表府治点已有同来源 CHGIS 府州面（同名包含或同名同型近址），不使用该 Hartwell 多边形；
+  4. 否则将 Hartwell 多边形与 `高级政区面 − 当年 CHGIS 真实府州面并集` 求交，得到补全几何；同一高级政区/年段内按 Hartwell 源要素顺序扣除已用补全面，消除 Hartwell 1080 年源数据内部约 1.39 平方度的自重叠（实测 26 对，主要来自 开封府/颍昌府等）；
+  5. 补全要素沿用代表府治点的 CHGIS 名称、类型、锚点与有效年段，写入 `hartwell:1`、`hy`、`hsrc:'Hartwell GIS v5'`。
+- 结果写入独立的 `data/hartwell-fills/<bucket>.js`（22 桶，跨桶复制）；原 `data/counties/annual/*.js` 与 `data/polities/*.js` 不修改。`app.js` 在年度视图把 Hartwell 面与 CHGIS `prefPolys` 合并，重名时 CHGIS 优先；`countyMeta.prefBounds` 保持 CHGIS 源面数（742 年仍 121），另计 `hartwellFills`；`buildAnnualView`/`buildHierarchy` 的县治父级几何回退跳过 Hartwell 面，无 CHGIS 府州上级的县治仍保留在树内（742 年关内道直接子节点县治仍在，未被 Hartwell 认领）。
+- 卡片、悬停与图例：Hartwell 面显示为“府州地块 · Hartwell v5 补全”，资料卡给出“边界来源：Hartwell GIS v5 · 741 年切片”与“名称/层级：CHGIS V6 · 742 年”，并说明它是外部学术来源、不是 CHGIS V6 时间序列面；图例单列“Hartwell 补全 N”。
+
+### 24.3 规模与覆盖
+
+- 生成 855 个去重补全要素（构建期合并相同几何相邻年段前 2,105 个；22 桶复制后 1,143 条，约 6.3 MB）。按抽样年有效数：742 年 163、760 年 159、1080 年 140、1200 年 153、1391 年 3。
+- 742 年河南道由原 5 个 CHGIS 府州面变为 33 个府州面（28 个 Hartwell 补全），34 个府级子节点中仅余 1 个仅有治所点的府治；742 年关内道 0 个 CHGIS 府州面、补得 19 个 Hartwell 府州；760 年山南西道 0 个 CHGIS 府州面，15 个府级节点中 14 个为 Hartwell 补全面（另 1 个仅点）。1080 年北宋各路、1200 年南宋/金各路的 CHGIS 府州余域覆盖率明显提高；无 CHGIS 府治点的辽/金边地路（如上京路、东京路等）仍不补。
+- 与传统 CHGIS 数量/去重审计不冲突：年度 CHGIS `prefPolys`、`prefSeats` 与 `prefBounds` 口径未变，Hartwell 只是运行时附加层。
+- 离线 `tools/validate_hartwell_fills.py`：855 个去重要素全部带 `hartwell:1`、`hy`、`hsrc:'Hartwell GIS v5'`、`b<=e`、环闭合、几何有效；742/760/1080/1200/1391 年锚点全部落在对应阶段高级政区内；按浏览器同样的高级政区裁剪规则，抽样年同区 `fill∩CHGIS` 最大约 0.0009 平方度、`fill∩fill` 最大约 0.000006 平方度（均为舍入微缝级，低于 0.005 容差）。
+- 浏览器 `tools/hartwell_fill_smoke.js`（24 项）与既有 10 个烟雾测试（annual 18、culture 40、hierarchy 79、label 22、interaction 22、style 61、geo 33、neighbor 73、quality 37、all_years 5）全部通过；`validate_admin_data.py`、`validate_map_quality.py` 及 `node --check` 继续通过；`audit_chgis_years.js` 输出与 `CHGIS_YEAR_AUDIT.md` 哈希一致。
+
+### 24.4 证据边界
+
+- Hartwell v5 是 741/1080/1200/1391 的四个静态切片，不是逐年数据；尤其 758—763 阶段使用 741 切片，时期差异不能由本版自动反映。页面在卡片与图例中标明切片年份，不能把它误读为 758、760 等年份的精确府界。
+- Hartwell 的府级面由现代县界单元近似拼合，且我们只把它分配给质心最近的同年 CHGIS 府治点：一个 Hartwell 多边形内有多个府治点时，仅最近的一个取得面，其余仍是点标签；没有 CHGIS 府治点在内的 Hartwell 多边形不分配。因此不能覆盖所有空白：742 年原余域 224.18 平方度，补全后仍余 61.85 平方度（覆盖 72.4%）；760 年原余域 220.64，补全后余 66.82（覆盖 69.7%）。按道看，742 年河南道余域 28.51→3.23（33 个府州面，28 个 Hartwell 补全）、山南西道 13.77→2.83（14 个 Hartwell 补全）、关内道 30.42→5.51（18 个）、陇右道 48.21→12.35（20 个）、剑南道 41.53→14.09（33 个）、岭南道 18.35→3.22（31 个）；余下空白主要来自没有 CHGIS 府治点的边疆/羁縻/都护区域、Hartwell 多府合并的多边形、被 CHGIS 面覆盖的代表点以及 Hartwell 未覆盖的区域。1080/1200 年整体余域覆盖只有 26.0%/24.1%，主要因为辽、金边地大量高级政区在 CHGIS 中没有府治点（如上京路、东京路、北京路等，Hartwell 多边形无法分配给不存在的府治点），宋/金核心各路覆盖明显高于此值。1391 年整体仅覆盖 4.9%，因为 CHGIS 明代府州面已较完整，Hartwell 多边形的代表点基本都已有 CHGIS 面或落不到无面府治点。这些缺口是源覆盖与方法边界，不是程序漏载。
+- 道/路/省面本身的缺环（742 年唐 13 道 vs 15 道，缺京畿、都畿及安北、单于、安东、安南等都护府属区等）没有因此解决；县治父级仍只由 CHGIS 府州面和官方切片决定，Hartwell 面不对应任何 CHGIS 官方父级字段，不用于改写 `p`、`pp` 或县级归属。
+- 许可边界：Hartwell 派生面仅限学术研究与非商业展示，按 CC BY-NC-SA 保留并需署名；不能宣称已经由史料逐段证实，也不能把 CHGIS 时间序列缺陷当作已被 Hartwell “修正”。
+
 
 

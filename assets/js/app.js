@@ -15,6 +15,7 @@
   DATA.countyMeta = DATA.countyMeta || {};
   DATA.annualIndex = DATA.annualIndex || null;
   DATA.annualChunks = DATA.annualChunks || {};
+  DATA.hartwellFills = DATA.hartwellFills || {};
   DATA.annualSlices = DATA.annualSlices || null;
   DATA.parcels1911 = DATA.parcels1911 || null;
   const $ = function (sel, root) { return (root || document).querySelector(sel); };
@@ -718,7 +719,10 @@
   function dedupePrefPolys(list) {
     const order = list.map(function (p, i) { return { p: p, i: i }; });
     order.sort(function (a, b) {
-      return prefTypeRank(a.p.k) - prefTypeRank(b.p.k) ||
+      // Sourced CHGIS polygons win over supplemental Hartwell polygons for
+      // the same name/anchor.
+      return (a.p.hartwell ? 1 : 0) - (b.p.hartwell ? 1 : 0) ||
+        prefTypeRank(a.p.k) - prefTypeRank(b.p.k) ||
         ((b.p.e - b.p.b) - (a.p.e - a.p.b)) ||
         (b.p.b - a.p.b) || (a.i - b.i);
     });
@@ -761,7 +765,14 @@
     if (!A) return null;
     const counties = dedupeAnnualSeats(annualSeatsFor(A, lookup));
     counties.forEach(prepareFeature);
-    const sourcePolys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const realSourcePolys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    // Published Hartwell GIS v5 polygons supplement CHGIS only where CHGIS has
+    // no active prefecture polygon.  They are a separate, sourced fill layer
+    // (data/hartwell-fills/<bucket>.js), never invented geometry.
+    const bucket = annualBucketForYear(lookup);
+    const harts = (bucket && DATA.hartwellFills && DATA.hartwellFills[bucket.id]) || [];
+    const activeHarts = harts.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const sourcePolys = realSourcePolys.concat(activeHarts);
     const polys = dedupePrefPolys(sourcePolys);
     polys.forEach(prepareFeature);
     const byName = Object.create(null);
@@ -792,6 +803,9 @@
         }
         let best = null;
         for (let pi = 0; pi < polys.length; pi++) {
+          // Hartwell is a supplemental prefecture boundary source, not a CHGIS
+          // county-parent record; do not let it invent a county's parent.
+          if (polys[pi].hartwell) continue;
           const p = polys[pi], bl = p._bl;
           if (!c.xy) continue;
           if (bl && (c.xy[0] < bl[0] || c.xy[0] > bl[2] || c.xy[1] < bl[1] || c.xy[1] > bl[3])) continue;
@@ -810,11 +824,12 @@
       prefHit: (prefCells && prefCells.length) ? prefCells : polys,
       exact: lookup === year, baseline: lookup !== year,
       meta: {
-        counties: counties.length, prefs: prefs.length, prefBounds: sourcePolys.length,
+        counties: counties.length, prefs: prefs.length, prefBounds: realSourcePolys.length,
+        hartwellFills: activeHarts.length,
         bounds: bounds.length, prefCells: prefCells ? prefCells.length : 0,
         fallbackCells: fallbackCells.length,
         lookupYear: lookup, exact: lookup === year,
-        baseline: lookup !== year, source: 'CHGIS V6'
+        baseline: lookup !== year, source: activeHarts.length ? 'CHGIS V6 + Hartwell GIS v5' : 'CHGIS V6'
       }
     };
   }
@@ -1033,6 +1048,10 @@
       (prefByBase[b] = prefByBase[b] || []).push(n);
     });
     const prefPolys = prefNodes.filter(function (n) { return !n.point; }).sort(byAreaAsc);
+    // Hartwell-completed polygons are real sourced geometry for display, but
+    // they are not CHGIS records and must not adopt parentless CHGIS county
+    // seats in the geometric fallback below.
+    const sourcedPrefPolys = prefPolys.filter(function (n) { return !(n.feature && n.feature.hartwell); });
     // v1.20: 1911 parcel -> parent links are precomputed from the intersection
     // area at build time.  The official CHGIS `p` field and the polygon layer
     // disagree for 23 parcels (e.g. the 崖州 parcel is attributed to 琼州府);
@@ -1078,7 +1097,7 @@
           }
         }
       }
-      if (!parent) parent = pickContaining(prefPolys, node.anchor);
+      if (!parent) parent = pickContaining(sourcedPrefPolys, node.anchor);
       if (!parent) parent = pickContaining(regionNodes, node.anchor);
       if (!parent) parent = pickContaining(drivable, node.anchor);
       if (!parent) return;
@@ -1335,7 +1354,7 @@
     if (dom.prefLayerSub) {
       if (prc) dom.prefLayerSub.textContent = '现行地级政区界线';
       else if (hasCountyCells) dom.prefLayerSub.textContent = '逐层展开：点击省级单位显示府州真实多边形';
-      else dom.prefLayerSub.textContent = 'CHGIS 历史多边形；无则留白';
+      else dom.prefLayerSub.textContent = 'CHGIS 真实面；缺处用 Hartwell v5 补全并标明来源';
     }
     if (dom.neighborLayerSub) dom.neighborLayerSub.textContent = neighborScopeText(period);
     if (dom.legendCountyLabel) dom.legendCountyLabel.textContent = countyTitle;
@@ -1355,6 +1374,7 @@
       let txt = '县治 ' + (meta.counties || '0');
       const prefCount = meta.prefCells || meta.prefBounds;
       if (prefCount && state.layers.prefectures) txt += ' · 府州 ' + prefCount;
+      if (meta.hartwellFills && state.layers.prefectures) txt += ' · Hartwell 补全 ' + meta.hartwellFills;
       if (hasCountyCells && meta.bounds) txt += ' · 县级地块 ' + meta.bounds;
       if (meta.baseline) txt += ' · 1911（民国暂用）';
       else txt += ' · 该年 ' + formatYear(meta.lookupYear || state.countyKey);
@@ -3753,8 +3773,9 @@
     } else if (hit.kind === 'pref') {
       const f = hit.feature;
       const jimi = jimiLevelForCell(f);
+      const hnote = f.hartwell ? ' · Hartwell ' + escapeHtml(String(f.hy || '')) + ' 补全' : '';
       html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '府州') + '</i>' +
-        (jimi ? '<span>羁縻 · ' + escapeHtml(f.k || '土司') + '</span>' : '<span>府州地块</span>');
+        (jimi ? '<span>羁縻 · ' + escapeHtml(f.k || '土司') + hnote + '</span>' : '<span>府州地块' + hnote + '</span>');
     } else if (hit.kind === 'parcel') {
       const f = hit.feature;
       html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级') + '</i><span>县级地块</span>';
@@ -3936,14 +3957,21 @@
       const top = findRegionForPoint(state.phase, f.xy || f._anchor);
       const yearText = meta.baseline ? '1911 年（民国暂用）' : (formatYear(meta.lookupYear || state.countyKey) + ' 年');
       const seats = countCountySeatsIn(f);
-      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">府州地块</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+      const isH = !!f.hartwell;
+      const hyText = isH ? String(f.hy || '') + ' 年切片' : '';
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">' + (isH ? '府州地块 · Hartwell v5 补全' : '府州地块') + '</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
         '<div class="pc-crumbs">' + crumbsHTML([{ text: top ? top.n : '府州', cls: 'crumb-top' }, f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
         '<div class="pc-grid">' +
           '<div class="pc-cell"><b>类型</b><span>' + escapeHtml(f.k || '府州') + '</span></div>' +
           '<div class="pc-cell"><b>境内县治点</b><span>' + seats + ' 处（按点位套合）</span></div>' +
-          '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>' +
+          (isH
+            ? '<div class="pc-cell"><b>边界来源</b><span>Hartwell GIS v5 · ' + escapeHtml(hyText) + '</span></div>' +
+              '<div class="pc-cell"><b>名称/层级</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>'
+            : '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>') +
         '</div>' +
-        '<p class="pc-note">该府州地块使用 CHGIS V6 的真实历史多边形，不是由县治点生成的算法区块；无多边形数据的府州留白。</p>';
+        (isH
+          ? '<p class="pc-note">该府州边界取自 Hartwell GIS v5（' + escapeHtml(hyText) + '）的府级真实多边形，裁到当年高级政区面内并扣除已有 CHGIS 府州面后补齐空缺；名称、类型与归属取其治所对应的 CHGIS V6 当年府治记录。它是外部学术来源，不是 CHGIS V6 时间序列面，也不是人工示意图。</p>'
+          : '<p class="pc-note">该府州地块使用 CHGIS V6 的真实历史多边形，不是由县治点生成的算法区块；无多边形数据的府州留白。</p>');
     } else if (hit.kind === 'parcel') {
       const f = hit.feature;
       const meta = state.countyMeta || {};
@@ -4066,6 +4094,9 @@
         const loads = [];
         if (bucket && !(DATA.annualChunks && DATA.annualChunks[bucket.id])) {
           loads.push(loadScriptOnce(DATA.annualIndex.path + bucket.id + '.js', function () { return !!(DATA.annualChunks && DATA.annualChunks[bucket.id]); }));
+        }
+        if (bucket && !(DATA.hartwellFills && DATA.hartwellFills[bucket.id])) {
+          loads.push(loadScriptOnce('data/hartwell-fills/' + bucket.id + '.js', function () { return !!(DATA.hartwellFills && DATA.hartwellFills[bucket.id]); }));
         }
         if ((annualLookup === 1820 || annualLookup === 1911) && !DATA.annualSlices) {
           loads.push(loadScriptOnce(DATA.annualIndex.slicesFile, function () { return !!DATA.annualSlices; }));

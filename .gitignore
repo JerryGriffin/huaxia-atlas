@@ -1,6 +1,8 @@
-# 构建中间产物、原始数据与浏览器测试缓存（不随项目分发）
+﻿# 构建中间产物、原始数据与浏览器测试缓存（不随项目分发）
 .build/
 node_modules/
 *.log
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
