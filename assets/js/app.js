@@ -453,6 +453,18 @@
   // Merge precomputed hole-repair patches into their target polities before
   // geometry preparation.  Patches are keyed by target index + name + role so
   // a stale index can never silently paint the wrong polity.
+  // Precomputed labels for real polity-coloured pockets that have no sourced
+  // high-level region polygon.  Only an anchor + parent name is stored; the
+  // player paints the ordinary parent colour underneath, so this makes the
+  // pocket identifiable without inventing a boundary or an administrative unit.
+  function attachRegionGapLabels(phase, period) {
+    if (!phase || !period) return phase;
+    const all = window.AtlasRegionGaps && window.AtlasRegionGaps[period.id];
+    const recs = all && all[phase.key + '@' + phase.f];
+    phase._rgapLabels = Array.isArray(recs) ? recs : [];
+    return phase;
+  }
+
   function attachGapFixes(phase, period) {
     if (!phase || !period || phase._gapfixed) return phase;
     phase._gapfixed = true;
@@ -474,6 +486,11 @@
       const add = p.g.t === 'Polygon' ? [p.g.c] : (p.g.t === 'MultiPolygon' ? p.g.c : []);
       if (!add.length) continue;
       target.g = { t: 'MultiPolygon', c: target.g.c.slice().concat(add) };
+      // The repair patch is concatenated rather than polygon-union'ed here.
+      // Its boundary (and the original hole ring it fills) is therefore an
+      // internal seam, not an administrative border.  Mark the feature so the
+      // stroke pass can draw only its outer envelope and leave no orphan line.
+      target._gapPatched = true;
     }
     return phase;
   }
@@ -2391,11 +2408,13 @@
     // always the last line on top.
     function withNodeClip(node, fn) {
       const par = node.parent;
-      // The 1911 county layer is clipped to its prefCell parent.  A parcel whose
-      // CHGIS geometry crosses the official prefecture boundary is trimmed on
-      // screen instead of painting over the neighbouring prefecture; the
-      // fallback cell and all prefecture-tier cells are already subsets.
-      if (par && par.kind === 'pref' && par.feature && par.feature._polysP && par.feature._polysP.length) {
+      // Every hierarchical child is painted through its parent's polygon.  The
+      // parent is the visible administrative container, so a sourced child
+      // (a 道, a CHGIS prefecture, or a 1911 county parcel) must never spill
+      // outside it and draw a boundary across a neighbouring polity.  This is
+      // the same geometric rule used for 1911 parcels under a prefCell; the
+      // source geometry itself is left untouched.
+      if (par && par.feature && par.feature._polysP && par.feature._polysP.length) {
         ctx.save();
         ctx.beginPath(); pathForFeature(ctx, par.feature);
         ctx.clip('evenodd');
@@ -2426,6 +2445,23 @@
       const paint = nodePaint(node);
       const outsideCulture = node.kind === 'polity' && node.role === 'neighbor' && phase.cul;
       function paintStroke() {
+        // A gapfix patch is appended as another polygon, not dissolved into
+        // the target outline.  Both the filled original hole ring and the
+        // patch's own ring would otherwise be stroked as an administrative
+        // border inside the polity.  Clip the stroke to the outside of the
+        // feature's complete geometry and use a doubled line width: only the
+        // outer half of the line remains, and every internal seam disappears.
+        if (f._gapPatched) {
+          ctx.save();
+          ctx.beginPath(); pathForFeature(ctx, f);
+          ctx.rect(-10000, -10000, w + 20000, hh + 20000);
+          ctx.clip('evenodd');
+          ctx.beginPath(); pathForFeature(ctx, f);
+          ctx.globalAlpha = 1; ctx.strokeStyle = paint.stroke; ctx.lineWidth = paint.lw * 2;
+          ctx.setLineDash(paint.dash || []); ctx.lineJoin = 'round'; ctx.stroke(); ctx.setLineDash([]);
+          ctx.restore();
+          return;
+        }
         ctx.beginPath(); pathForFeature(ctx, f);
         ctx.globalAlpha = 1; ctx.strokeStyle = paint.stroke; ctx.lineWidth = paint.lw;
         ctx.setLineDash(paint.dash || []); ctx.lineJoin = 'round'; ctx.stroke(); ctx.setLineDash([]);
@@ -2860,12 +2896,25 @@
       }
       ctx.save();
       if (clipCul && state.phase && state.phase.cul) clipToFeature(ctx, state.phase.cul);
-      if (clipNode && clipNode.kind === 'pref' && clipNode.feature && clipNode.feature._polysP && clipNode.feature._polysP.length) {
+      if (clipNode && clipNode.feature && clipNode.feature._polysP && clipNode.feature._polysP.length) {
         ctx.beginPath(); pathForFeature(ctx, clipNode.feature); ctx.clip('evenodd');
       }
       ctx.beginPath(); pathForFeature(ctx, f);
       if (fill) { ctx.fillStyle = fill; ctx.fill('evenodd'); }
-      ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
+      if (f._gapPatched) {
+        // Same outer-envelope rule as the normal stroke pass: a gapfix patch
+        // must not appear as an extra highlight outline inside the polity.
+        ctx.save();
+        ctx.beginPath(); pathForFeature(ctx, f);
+        ctx.rect(-10000, -10000, w + 20000, h + 20000);
+        ctx.clip('evenodd');
+        ctx.beginPath(); pathForFeature(ctx, f);
+        ctx.strokeStyle = stroke; ctx.lineWidth = width * 2; ctx.setLineDash([]); ctx.lineJoin = 'round'; ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.lineJoin = 'round'; ctx.stroke();
+      }
+      ctx.restore();
     }
     const tint = state.period ? state.period.tint : '#b8862b';
     if (state.selected) {
@@ -3042,6 +3091,27 @@
           addCand(cands, { text: node.n, anchor: node.anchor, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint', role: node.role || '', feature: node.feature, node: node, polyIndex: pidx });
         }
       });
+      // Source-coverage gaps inside an expanded polity: keep the painted
+      // parent colour (the parent remains drawn under its children) and mark
+      // it with the parent's own name.  No region polygon or boundary is
+      // fabricated; the label's anchor comes from the largest piece of the
+      // source gap, clipped to land.  Labels are withheld at overview zoom.
+      if (zoom >= 1.6 && phase && phase._rgapLabels && phase._rgapLabels.length) {
+        const nodeByFeature = new Map();
+        state.hierarchy.roots.forEach(function (n) {
+          if (n.feature) nodeByFeature.set(n.feature, n);
+        });
+        phase._rgapLabels.forEach(function (g) {
+          const pf = phase.po[g.i];
+          const node = pf && nodeByFeature.get(pf);
+          if (!node || !hv.expanded.has(node)) return;
+          addCand(cands, {
+            text: g.n, anchor: g.a, size: 12.0, priority: 29, weight: 600,
+            font: 'serif', color: 'rgba(35,43,37,.66)', halo: 'rgba(248,243,233,.72)',
+            spacing: 0.6, isLabel: true, kind: 'gap', role: 'gap', feature: null, node: null
+          });
+        });
+      }
     } else {
       if (phase) {
         const sortedPo = phase.po.slice().sort(function (a, b) { return roleOrder(a) - roleOrder(b); });
@@ -3198,6 +3268,12 @@
       const wpt = worldAt(px, py);
       if (!pointInPreparedLand(wpt)) return false;
       if (!pointInFeatureProjected(c.feature, wpt)) return false;
+      // A child label must sit inside the visible (parent-clipped) part of its
+      // polygon.  Without this check the label engine could pick a point in a
+      // 道/府 sliver that is clipped away at paint time and leave the label
+      // floating over the neighbouring polity.
+      if (c.node && c.node.parent && c.node.parent.feature &&
+          !pointInFeatureProjected(c.node.parent.feature, wpt)) return false;
       const role = c.role || (c.feature && c.feature.r) || '';
       if (role === 'neighbor' && cul && pointInFeatureProjected(cul, wpt)) return false;
       for (let i = 0; i < later.length; i++) {
@@ -3526,19 +3602,48 @@
       // their unsimplified source polygon steal clicks inside that mask.
       const role = node.role || (node.feature && node.feature.r) || '';
       if (role === 'neighbor' && state.phase && state.phase.cul && pointInFeature(state.phase.cul, ll)) continue;
-      // Children are clipped to their prefCell parent when painted, so the
-      // hit test must apply the same mask (otherwise an invisible sliver of a
-      // misaligned parcel outside its parent would remain clickable).
-      if (node.kind !== 'fallback' && node.parent && node.parent.kind === 'pref' &&
-          node.parent.feature && !pointInFeature(node.parent.feature, ll)) continue;
+      // Children are clipped to their parent polygon when painted, so the hit
+      // test must apply the same mask. Otherwise an invisible sliver of a
+      // misaligned 道/府/县 outside its parent would remain clickable and
+      // would contradict the boundary that is actually drawn.
+      if (node.parent && node.parent.feature && !pointInFeature(node.parent.feature, ll)) continue;
       return hitForNode(node);
     }
+    // An expanded ancestor is still painted as the base of its children.  If
+    // the source has no higher-level polygon for a piece of it (the Tang
+    // circuits do not cover every Tang frontier), that piece used to be blank
+    // and unclickable.  Fall back to the nearest expanded ancestor so every
+    // painted spot at least belongs to a real, named polity/region.
+    const path = state.drillPath || [];
+    for (let i = path.length - 1; i >= 0; i--) {
+      const node = path[i];
+      if (!node || node.point || !node.feature) continue;
+      if (!pointInFeature(node.feature, ll)) continue;
+      let outside = false;
+      for (let a = node.parent; a; a = a.parent) {
+        if (a.feature && !pointInFeature(a.feature, ll)) { outside = true; break; }
+      }
+      if (!outside) {
+        const hit = hitForNode(node);
+        if (hit) { hit.gap = true; hit.gapLevel = gapLevelName(node.kind); }
+        return hit;
+      }
+    }
     return null;
+  }
+  // Which administrative tier is absent at a parent-coloured gap?  polity →
+  // 道/路/省, region → 府州, pref → 县.  The config labels carry explanatory
+  // parentheses (e.g. "省（布政使司）"); those are dropped for the note.
+  function gapLevelName(kind) {
+    const h = (state.period && state.period.hierarchy) || [];
+    const i = kind === 'polity' ? 0 : (kind === 'region' ? 1 : 2);
+    return String(h[i] || '高级政区').split('（')[0];
   }
   function drillHintForNode(node) {
     if (!node) return '';
     const hasKids = nodeHasVisibleChildren(node, state.layers);
-    return '<span class="hint">' + (hasKids ? '点击展开下一级' : '点击查看') + '</span>';
+    const opened = getHierView().expanded.has(node);
+    return '<span class="hint">' + (hasKids && !opened ? '点击展开下一级' : '点击查看') + '</span>';
   }
   function hoverLabelFor(hit) {
     if (!hit) return '';
@@ -3566,6 +3671,7 @@
     } else if (hit.kind === 'early') {
       html = '<b>' + escapeHtml(hit.point.n) + '</b><i>' + escapeHtml(hit.point.k || '县邑') + '</i>' + (hit.point.loc ? '<span class="loc">' + escapeHtml(hit.point.loc) + '</span>' : '');
     }
+    if (hit.gap) html += '<span>未绘' + escapeHtml(hit.gapLevel || '高级政区') + '界 · 源数据缺环</span>';
     return html + (hit.node ? drillHintForNode(hit.node) : '');
   }
   function scheduleHover() {
@@ -3689,7 +3795,7 @@
       hideTooltip(); forgetHover();
       return;
     }
-    if (hit.node && nodeHasVisibleChildren(hit.node, state.layers)) {
+    if (hit.node && nodeHasVisibleChildren(hit.node, state.layers) && !getHierView().expanded.has(hit.node)) {
       expandDrillNode(hit.node);
       return;
     }
@@ -3770,22 +3876,24 @@
     } else if (hit.kind === 'polity') {
       const f = hit.feature, role = f.r || 'neighbor';
       const roleText = ROLE_LABELS[role] || '政权';
+      const gapNote = hit.gap ? '此处的源数据没有' + escapeHtml(hit.gapLevel || '高级政区') + '多边形，图面沿用该政权底色；没有补造边界。' : '';
       dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">政权</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
         '<div class="pc-crumbs">' + crumbsHTML([{ text: '天下', cls: 'crumb-top' }, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
         '<div class="pc-grid">' +
           '<div class="pc-cell"><b>类型</b><span>' + escapeHtml(f.k || roleText) + '</span></div>' +
           '<div class="pc-cell"><b>地位</b><span>' + escapeHtml(roleText) + '</span></div>' +
         '</div>' +
-        '<p class="pc-note">' + (role === 'neighbor' ? '周边政权，不纳入华夏文化圈；本图未收录其下级政区。' : '该政权在当前时期没有可继续展开的下级政区数据。') + '</p>';
+        '<p class="pc-note">' + (role === 'neighbor' ? '周边政权，不纳入华夏文化圈；本图未收录其下级政区。' : '该政权在当前时期没有可继续展开的下级政区数据。') + gapNote + '</p>';
     } else if (hit.kind === 'region') {
       const f = hit.feature, parent = hit.node && hit.node.parent;
+      const gapNote = hit.gap ? '此处的源数据没有' + escapeHtml(hit.gapLevel || '下级政区') + '多边形，图面沿用该高级政区底色；没有补造边界。' : '';
       dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">' + escapeHtml(f.k || '高级政区') + '</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
         '<div class="pc-crumbs">' + crumbsHTML([parent ? { text: parent.n, cls: 'crumb-top' } : { text: '天下', cls: 'crumb-top' }, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
         '<div class="pc-grid">' +
           '<div class="pc-cell"><b>层级</b><span>' + escapeHtml(f.k || '高级政区') + '</span></div>' +
           (parent ? '<div class="pc-cell"><b>所属政权</b><span>' + escapeHtml(parent.n) + '</span></div>' : '') +
         '</div>' +
-        '<p class="pc-note">该高级政区在当前年份没有可继续展开的下级政区数据。</p>';
+        '<p class="pc-note">该高级政区在当前年份没有可继续展开的下级政区数据。' + gapNote + '</p>';
     } else {
       const f = hit.feature, modern = state.countyKey === 'modern';
       const kindText = modern ? '现行县级政区' : (period.id === 'roc' ? '民国初年县治（1911年基准）' : '县级治所');
@@ -3845,6 +3953,10 @@
     if (!(window.AtlasGapfix && window.AtlasGapfix[period.id])) {
       gapfixPromise = loadScriptOnce('data/gapfix/' + period.id + '.js', function () { return !!(window.AtlasGapfix && window.AtlasGapfix[period.id]); });
     }
+    let regionGapPromise = null;
+    if (!(window.AtlasRegionGaps && window.AtlasRegionGaps[period.id])) {
+      regionGapPromise = loadScriptOnce('data/regiongaps/' + period.id + '.js', function () { return !!(window.AtlasRegionGaps && window.AtlasRegionGaps[period.id]); });
+    }
     let countyPromise = null;
     if (mode && mode.type === 'modern' && !DATA.counties.modern) {
       setMapStatus(polPromise ? '正在展开舆图…' : '正在展开州县…');
@@ -3868,11 +3980,12 @@
       })();
       setMapStatus(polPromise ? '正在展开舆图…' : '正在展开历年州县…');
     }
-    if (culturePromise || gapfixPromise) setMapStatus('正在展开舆图…');
+    if (culturePromise || gapfixPromise || regionGapPromise) setMapStatus('正在展开舆图…');
     try {
       if (polPromise) await polPromise;
       if (culturePromise) await culturePromise;
       if (gapfixPromise) await gapfixPromise;
+      if (regionGapPromise) await regionGapPromise;
       if (seq !== state.reqSeq) return;
       if (countyPromise) await countyPromise;
       if (seq !== state.reqSeq) return;
@@ -3901,6 +4014,7 @@
     state.periodData = pdata;
     const pick = pickPhase(pdata, year);
     attachGapFixes(pick, period);
+    attachRegionGapLabels(pick, period);
     const phase = colorizePhase(attachCultureGeometry(preparePhase(pick), period), period);
     state.phase = phase;
     // county layer: modern real polygons, or annual historical seats/boundaries

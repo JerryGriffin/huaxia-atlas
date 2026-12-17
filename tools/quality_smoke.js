@@ -80,7 +80,7 @@
     const s = A.screenOfLonLat(lon, lat);
     const qx = v.cx + (s[0] - w / 2) / v.scale, qy = v.cy - (s[1] - h / 2) / v.scale;
     A.state.view = { cx: qx, cy: qy, scale: A.state.refScale * zoomFactor };
-    A.state.autoView = false; A.state.fitTarget = null;
+    A.state.autoView = false; A.state.fitTarget = null; A.state.anim = null;
     A.requestDraw();
   }
   function findNode(name, parent) {
@@ -223,6 +223,44 @@
   setViewAt(chahar.anchor[0], chahar.anchor[1], 6.0); await sleep(300);
   const fallbackLabels = captureLabels();
   check(fallbackLabels.indexOf('未分县') !== -1, 'the opened no-county prefecture is explicitly labelled 未分县');
+
+  /* 7. v1.21: hierarchy clipping and gapfix seam masking.
+   *    - Gap-fix patches are appended parts, so their outline is not a real
+   *      administrative border; the target is marked and stroked only along
+   *      its outer envelope.
+   *    - A child 道 is clipped to the Tang polygon.  A click on the sliver that
+   *      used to be 河北道's spill-over now lands on the neighbour actually
+   *      painted there.
+   *    - The source has no 道 polygon for a Tang frontier lobe; that lobe is
+   *      still Tang territory, so hit testing falls back to the painted Tang
+   *      parent instead of returning "nothing". */
+  await A.setYear(742); await sleep(700);
+  const tang742 = A.state.hierarchy.roots.filter(function (n) { return n.n === '唐'; })[0];
+  check(!!tang742, '742 hierarchy again has the Tang root');
+  check(A.state.phase.po.some(function (f) { return f._gapPatched; }),
+    '742 gapfix-patched polities are marked for seam-free stroking');
+  A.expandNode(tang742); await sleep(400);
+  setViewAt(117.0, 39.0, 2.2); await sleep(250);
+  const gapLabels = captureLabels();
+  check(gapLabels.indexOf('唐') !== -1,
+    'unassigned Tang frontier pockets carry the painted parent name');
+  check(Array.isArray(A.state.phase._rgapLabels) && A.state.phase._rgapLabels.length > 0,
+    '742 ships source-gap label anchors for the Tang frontier');
+  const ungap = (function () {
+    const p = A.screenOfLonLat(119.0, 41.8);
+    return A.hitTest(p[0], p[1]);
+  })();
+  check(!!ungap && ungap.kind === 'polity' && ungap.feature && ungap.feature.n === '唐' && ungap.gap === true,
+    'unassigned Tang frontier resolves to the painted Tang parent and is flagged as a source gap');
+  const spill = (function () {
+    const p = A.screenOfLonLat(116.8, 40.63);
+    return A.hitTest(p[0], p[1]);
+  })();
+  check(!!spill && spill.feature && spill.feature.n === '突厥',
+    'clipped child slivers no longer remain clickable as the child 道');
+  check(!(A.state.phase.rg || []).some(function (f) {
+    return f.n === '河北道' && !f._polysLon;
+  }), 'region polygons still expose their source geometry for labels');
 
   return { ok: true, checks: checks, closureBridges: bridges.length, fiefVertices: fiefCounts };
 })()
