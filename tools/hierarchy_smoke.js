@@ -9,6 +9,9 @@
  *   - coexisting regimes (main + rival/vassal) open at the polity level;
  *   - clicking a province reveals its prefectures, clicking a prefecture
  *     reveals counties; "天下" returns to the top;
+ *   - expanding a unit exposes exactly one administrative tier: a 道/路/省
+ *     shows only its 府州, and a 府州 shows only its 县; parentless county
+ *     seats stay in the data tree but are never promoted into the 道 view;
  *   - a year/period change returns to the default depth for that year.
  */
 (async function () {
@@ -84,6 +87,30 @@
   check(A.state.drillPath.length === 1 && names()[0] === '清', 'changing to 1755 opens at Qing provinces');
   await go(742);
   check(A.state.drillPath.length === 0, 'changing to 742 (Tang + 吐蕃/南诏) opens at regimes');
+
+  // v1.22 strict tiers: expanding a 道 exposes only its prefecture tier.
+  // Source county seats without a prefecture parent remain in the data tree
+  // but must never be promoted into the 道 view.
+  const tangRoot = frontier().filter(function (n) { return n.kind === 'polity' && n.n === '唐'; })[0];
+  check(!!tangRoot, '742 top frontier has the Tang polity');
+  A.expandNode(tangRoot); await sleep(350);
+  const henan = frontier().filter(function (n) { return n.kind === 'region' && n.n === '河南道'; })[0];
+  check(!!henan, 'Tang opens its high-level 道 units');
+  A.expandNode(henan); await sleep(350);
+  const henanBranch = frontier().filter(function (n) { return n.parent === henan; });
+  check(henanBranch.length > 0 && henanBranch.every(function (n) { return n.kind === 'pref'; }),
+    '河南道 exposes only its prefecture tier (no promoted county seats)');
+  check(henan.children.some(function (n) { return n.kind === 'county'; }),
+    '河南道 still keeps its parentless county seats in the data tree');
+  const prefWithKids = henan.children.filter(function (n) {
+    return n.kind === 'pref' && n.children.some(function (c) { return c.kind === 'county'; });
+  })[0];
+  check(!!prefWithKids, '河南道 has a prefecture with county children');
+  A.expandNode(prefWithKids); await sleep(350);
+  const prefBranch = frontier().filter(function (n) { return n.parent === prefWithKids; });
+  check(prefBranch.length > 0 && prefBranch.every(function (n) {
+    return n.kind === 'county' || n.kind === 'parcel' || n.kind === 'fallback';
+  }), 'a prefecture exposes only its county tier');
 
   return { ok: true, checks: checks };
 })()

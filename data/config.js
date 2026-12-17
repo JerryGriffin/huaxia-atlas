@@ -182,7 +182,7 @@ window.AtlasConfig = {
   legend:{ culture:'华夏文化圈', county:'县级政区', prefecture:'府州界线', neighbor:'周边政权', region:'高级政区' },
   about:{
     updated:'2026-12',
-    version:'1.9'
+    version:'1.22'
   }
 };
 })();

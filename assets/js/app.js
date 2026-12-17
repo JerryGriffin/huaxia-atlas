@@ -673,10 +673,86 @@
     }
     return A.seats.filter(function (s) { return s.b <= lookup && s.e >= lookup; });
   }
+  function lonLatDistanceDeg(a, b) {
+    if (!a || !b || !isFinite(a[0]) || !isFinite(b[0])) return Infinity;
+    const mid = ((a[1] + b[1]) / 2) * Math.PI / 180;
+    const dx = (a[0] - b[0]) * Math.cos(mid), dy = a[1] - b[1];
+    return Math.hypot(dx, dy);
+  }
+  // Near-identical CHGIS records for the same prefecture seat (same name,
+  // same type, <0.5°) are source duplicates, not two different prefectures.
+  // An official 1820/1911 slice point always wins over a time-series record.
+  function dedupePrefSeats(list) {
+    const rank = function (p) { return /slice/.test(p && p.src || '') ? 0 : 1; };
+    const order = list.map(function (p, i) { return { p: p, i: i }; });
+    order.sort(function (a, b) { return rank(a.p) - rank(b.p) || a.i - b.i; });
+    const kept = [], drop = new Set();
+    for (let oi = 0; oi < order.length; oi++) {
+      const item = order[oi], p = item.p;
+      if (!p || !p.xy) continue;
+      let duplicate = false;
+      for (let k = 0; k < kept.length; k++) {
+        const q = kept[k];
+        if (p.n !== q.n) continue;
+        if (lonLatDistanceDeg(p.xy, q.xy) > 0.5) continue;
+        const pSlice = rank(p) === 0, qSlice = rank(q) === 0;
+        if (pSlice || qSlice || (p.k || '') === (q.k || '')) { duplicate = true; break; }
+      }
+      if (duplicate) drop.add(item.i); else kept.push(p);
+    }
+    if (!drop.size) return list;
+    return list.filter(function (p, i) { return !drop.has(i); });
+  }
+  // CHGIS has a handful of active records with the same name and effectively
+  // the same seat but a different rank (for example 沁州 州 1368–1911 vs
+  // 直隶州 1604–1911, plus a few nested/duplicate polygons).  The source
+  // records stay intact; the display keeps the higher-rank record, then the
+  // longer interval, so a prefecture is not painted and labelled twice.
+  function prefTypeRank(k) {
+    k = String(k || '');
+    if (/^直隶/.test(k)) return 0;
+    if (k === '府') return 1;
+    if (/[州厅軍军路郡国]/.test(k)) return 2;
+    return 3;
+  }
+  function dedupePrefPolys(list) {
+    const order = list.map(function (p, i) { return { p: p, i: i }; });
+    order.sort(function (a, b) {
+      return prefTypeRank(a.p.k) - prefTypeRank(b.p.k) ||
+        ((b.p.e - b.p.b) - (a.p.e - a.p.b)) ||
+        (b.p.b - a.p.b) || (a.i - b.i);
+    });
+    const kept = [], drop = new Set();
+    for (let oi = 0; oi < order.length; oi++) {
+      const item = order[oi], p = item.p;
+      const pa = p.xy || p._anchor || p.c;
+      let duplicate = false;
+      for (let k = 0; k < kept.length; k++) {
+        const q = kept[k];
+        if (p.n !== q.n) continue;
+        const qa = q.xy || q._anchor || q.c;
+        if (lonLatDistanceDeg(pa, qa) <= 0.5) { duplicate = true; break; }
+      }
+      if (duplicate) drop.add(item.i); else kept.push(p);
+    }
+    if (!drop.size) return list;
+    return list.filter(function (p, i) { return !drop.has(i); });
+  }
   function prefCoveredBySameName(point, polys, byName) {
     const group = byName[point.n];
     if (!group) return false;
-    for (let i = 0; i < group.length; i++) if (pointInFeature(group[i], point.xy)) return true;
+    for (let i = 0; i < group.length; i++) {
+      const p = group[i];
+      if (pointInFeature(p, point.xy)) return true;
+      // A source polygon and a point for the same seat can be drawn from
+      // separate CHGIS layers with a small coordinate offset (for example the
+      // 1820 张家口厅/独石口厅 pairs).  Same name + same type within 0.5° is the
+      // same unit, not a second prefecture.
+      if (p.k && point.k && p.k === point.k) {
+        const c = p.xy || p._anchor || p.c;
+        if (c && lonLatDistanceDeg(point.xy, c) <= 0.5) return true;
+      }
+    }
     return false;
   }
   function buildAnnualView(year) {
@@ -685,7 +761,8 @@
     if (!A) return null;
     const counties = dedupeAnnualSeats(annualSeatsFor(A, lookup));
     counties.forEach(prepareFeature);
-    const polys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const sourcePolys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const polys = dedupePrefPolys(sourcePolys);
     polys.forEach(prepareFeature);
     const byName = Object.create(null);
     for (let i = 0; i < polys.length; i++) {
@@ -693,7 +770,7 @@
       (byName[n] = byName[n] || []).push(polys[i]);
     }
     const prefs = polys.slice();
-    const prefSeats = A.prefSeats.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const prefSeats = dedupePrefSeats(A.prefSeats.filter(function (p) { return p.b <= lookup && p.e >= lookup; }));
     prefSeats.forEach(prepareFeature);
     for (let i = 0; i < prefSeats.length; i++) {
       if (!prefCoveredBySameName(prefSeats[i], polys, byName)) prefs.push(prefSeats[i]);
@@ -733,7 +810,7 @@
       prefHit: (prefCells && prefCells.length) ? prefCells : polys,
       exact: lookup === year, baseline: lookup !== year,
       meta: {
-        counties: counties.length, prefs: prefs.length, prefBounds: polys.length,
+        counties: counties.length, prefs: prefs.length, prefBounds: sourcePolys.length,
         bounds: bounds.length, prefCells: prefCells ? prefCells.length : 0,
         fallbackCells: fallbackCells.length,
         lookupYear: lookup, exact: lookup === year,
@@ -1033,8 +1110,28 @@
     for (let i = 0; i < node.children.length; i++) if (nodeVisibleInLayers(node.children[i], layers)) return true;
     return false;
   }
+  // Sideways-only drill-down: expanding a unit exposes exactly one
+  // administrative tier.  Some source years lack the intermediate CHGIS
+  // polygon (e.g. a Tang county whose prefecture has no polygon, or a frontier
+  // prefecture outside every 道/路/省).  buildHierarchy keeps those nodes in
+  // the data tree for provenance, but the view must not promote grandchildren
+  // into their grandparent's frontier: a 道/路/省 shows only its 州/郡, and a
+  // 州/郡 shows only its 县.  When a parent has no data at the nearer tier at
+  // all, the deeper tier remains visible so the source is still reachable.
+  const HIER_LEVEL = { polity: 0, region: 1, pref: 2, county: 3, parcel: 3, fallback: 3, early: 3 };
+  function nodeHierLevel(node) {
+    const lv = node && HIER_LEVEL[node.kind];
+    return typeof lv === 'number' ? lv : 99;
+  }
   function visibleChildrenOf(node, layers) {
-    return node.children.filter(function (ch) { return nodeVisibleInLayers(ch, layers); });
+    const kids = node.children.filter(function (ch) { return nodeVisibleInLayers(ch, layers); });
+    if (kids.length < 2) return kids;
+    let minLevel = Infinity;
+    for (let i = 0; i < kids.length; i++) {
+      const lv = nodeHierLevel(kids[i]);
+      if (lv < minLevel) minLevel = lv;
+    }
+    return kids.filter(function (ch) { return nodeHierLevel(ch) === minLevel; });
   }
   // 初始层级（用户已确认）：
   //   1) 统一王朝（只有一个主权政权 main，没有 rival/vassal 并立）不显示王朝

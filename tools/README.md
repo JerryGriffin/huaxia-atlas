@@ -100,9 +100,9 @@ py tools/build_culture.py .
 | `build_geo.py` | Natural Earth 1:50m `land`、`rivers_lake_centerlines`、`lakes`、`admin_0_countries` | `data/geo.js`：只含欧洲与亚洲的陆地/湖泊/河流（按洲别裁剪，苏伊士补入亚洲西奈，楚科奇经度展开至 180°—191°E），并带欧亚分界折线 `divide` |
 | `geo_smoke.js` | 浏览器中的 `data/geo.js`、`window.__atlas` | 校验底图仅含欧亚、无矩形切边、无跨洲线段、图例与「欧亚全图」按钮可用；失败抛出错误 |
 | `neighbor_smoke.js` | 浏览器中的 `data/neighbor-scope.js`、`window.__atlas` | 校验周边政权按时期筛选配置、唐/明/清/北宋的显示与隐藏、图层小字与图层开关 |
-| `hierarchy_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.drillPath` | 校验默认层级：统一王朝（秦/东汉/西晋/元/明/清）首屏为高级政区，并立政权（唐、北宋等）首屏为政权；检查点击展开省→府→县、返回与「天下」、切换年份重算默认层级 |
+| `hierarchy_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.drillPath` | 校验默认层级：统一王朝（秦/东汉/西晋/元/明/清）首屏为高级政区，并立政权（唐、北宋等）首屏为政权；检查点击展开省→府→县、返回与「天下」、切换年份重算默认层级；v1.22 起另查 742 年唐「道只列州郡、州郡只列县级」，无府州归属的县治不得越级 |
 | `interaction_smoke.js` | 浏览器中的 `window.__atlas`、年份/搜索输入、指针与键盘事件 | 校验输入年份提交、Esc/pointercancel/lostpointercapture、换年后的悬浮清理、双击缩放回滚、海面屏蔽命中、Ctrl+F 不被劫持、数据载入失败回滚到上一个成功年份 |
-| `label_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D `fillText` 记录 | 校验 742 年关中密集府/县点全部获得标签、标签框不越界不重叠；校验 742 年渤海视图下突厥与渤海标签位于各自可见可点区域 |
+| `label_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D `fillText` 记录 | 校验逐层同层级：742 年关内道只列府级、博陵郡只列县级；可见府/县点全部获得标签、标签框不越界不重叠；校验 742 年渤海视图下突厥与渤海标签位于各自可见可点区域 |
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
 | `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、高级政区缺环的政权名标注与父级命中回退 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |

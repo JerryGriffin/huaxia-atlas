@@ -4,8 +4,11 @@
  *   node tools/cdp_run.js . tools/label_smoke.js .build/label-smoke.png 9000 1440,900
  *
  * Rules under test:
- *   - every visible pref/county dot in a densely drilled county cluster still
- *     gets its own drawn name (no silent label dropping);
+ *   - expanding a unit exposes exactly one administrative tier (a 道 only its
+ *     prefectures, a prefecture only its counties), never promoted
+ *     grandchildren from the source tree;
+ *   - every visible pref/county dot in a drilled cluster still gets its own
+ *     drawn name (no silent label dropping);
  *   - label boxes never get clipped by the canvas edge and never overlap;
  *   - a neighbour whose authored anchor is far outside the view (突厥 while
  *     examining Bohai) is labelled inside its own visible polygon, so hovering
@@ -58,7 +61,9 @@
     check(overlapping === 0, tag + ': drawn label boxes do not overlap each other (' + overlapping + ' overlaps)');
   }
 
-  /* 1. 742: Tang → 关内道 → zoom into the dense Guanzhong county cluster. */
+  /* 1. 742: strict tiering. 唐 → 关内道 may expose only its prefecture tier;
+        source county seats without a prefecture parent remain in the data
+        tree for provenance but are not promoted into the 道 view. */
   await A.setYear(742); await sleep(500);
   const tang = A.state.hierarchy.roots.filter(function (n) { return n.n === '唐'; })[0];
   check(!!tang, '742 hierarchy has the Tang root');
@@ -66,6 +71,11 @@
   const guan = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'region' && n.n === '关内道'; })[0];
   check(!!guan, '742 Tang has the 关内道 region node');
   A.expandNode(guan); await sleep(900);
+  const guanFrontier = A.frontier().filter(function (n) { return n.parent === guan; });
+  check(guanFrontier.length > 0 && guanFrontier.every(function (n) { return n.kind === 'pref'; }),
+    '关内道 exposes only its prefecture tier, not unmatched county seats');
+  check(guan.children.some(function (n) { return n.kind === 'county'; }),
+    '关内道 still carries its unmatched county seats in the data tree');
   setViewAt(107.9, 35.1, 7.0); await sleep(200);
   const recs1 = captureLabels();
   const w1 = A.state.w, h1 = A.state.h;
@@ -78,13 +88,47 @@
     if (s[0] < 2 || s[0] > w1 - 2 || s[1] < 2 || s[1] > h1 - 2) return;
     expected[n.n] = (expected[n.n] || 0) + 1; expectedTotal++;
   });
-  check(expectedTotal >= 60, 'Guanzhong view contains a dense cluster of pref/county dots (' + expectedTotal + ')');
+  check(expectedTotal >= 12, 'Guanzhong view contains the visible prefecture cluster (' + expectedTotal + ')');
   const drawn = {};
   recs1.forEach(function (r) { drawn[r.t] = (drawn[r.t] || 0) + 1; });
   const missing = Object.keys(expected).filter(function (k) { return (drawn[k] || 0) < expected[k]; });
-  check(missing.length === 0, 'every visible Guanzhong pref/county dot has a drawn label' + (missing.length ? ': missing ' + missing.join('、') : ''));
-  check(A.state._labelLayout && A.state._labelLayout.forced === 0, 'dense cluster labels were placed without forced overlaps');
+  check(missing.length === 0, 'every visible Guanzhong prefecture dot has a drawn label' + (missing.length ? ': missing ' + missing.join('、') : ''));
+  check(A.state._labelLayout && A.state._labelLayout.forced === 0, 'Guanzhong labels were placed without forced overlaps');
   assertAllFit(recs1, 'Guanzhong');
+
+  /* 1b. A prefecture view may expose only county-tier children.  Drill one
+        more tier to exercise dense county labels around 博陵郡. */
+  await A.setYear(742); await sleep(700);
+  const tang2 = A.state.hierarchy.roots.filter(function (n) { return n.n === '唐'; })[0];
+  A.expandNode(tang2); await sleep(700);
+  const hebei = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'region' && n.n === '河北道'; })[0];
+  check(!!hebei, '742 Tang has the 河北道 region node');
+  A.expandNode(hebei); await sleep(700);
+  const boling = hebei.children.filter(function (n) { return n.kind === 'pref' && n.n === '博陵郡'; })[0];
+  check(!!boling, '河北道 has the 博陵郡 prefecture node');
+  A.expandNode(boling); await sleep(700);
+  const bolingFrontier = A.frontier().filter(function (n) { return n.parent === boling; });
+  check(bolingFrontier.length > 0 && bolingFrontier.every(function (n) {
+    return n.kind === 'county' || n.kind === 'parcel' || n.kind === 'fallback';
+  }), '博陵郡 exposes only county-tier children');
+  setViewAt(114.8, 38.7, 7.0); await sleep(200);
+  const recs1b = captureLabels();
+  const expectedB = {};
+  let expectedBTotal = 0;
+  A.frontier().forEach(function (n) {
+    if (n.kind !== 'pref' && n.kind !== 'county') return;
+    if (!n.anchor) return;
+    const s = A.screenOfLonLat(n.anchor[0], n.anchor[1]);
+    if (s[0] < 2 || s[0] > w1 - 2 || s[1] < 2 || s[1] > h1 - 2) return;
+    expectedB[n.n] = (expectedB[n.n] || 0) + 1; expectedBTotal++;
+  });
+  check(expectedBTotal >= 8, 'Boling view contains a dense county/prefecture cluster (' + expectedBTotal + ')');
+  const drawnB = {};
+  recs1b.forEach(function (r) { drawnB[r.t] = (drawnB[r.t] || 0) + 1; });
+  const missingB = Object.keys(expectedB).filter(function (k) { return (drawnB[k] || 0) < expectedB[k]; });
+  check(missingB.length === 0, 'every visible Boling county/prefecture dot has a drawn label' + (missingB.length ? ': missing ' + missingB.join('、') : ''));
+  check(A.state._labelLayout && A.state._labelLayout.forced === 0, 'Boling labels were placed without forced overlaps');
+  assertAllFit(recs1b, 'Boling');
 
   /* 2. 742: neighbour 突厥 is zoomed past its authored anchor near Bohai. */
   await A.setYear(742); await sleep(900);
