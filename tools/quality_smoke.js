@@ -13,7 +13,13 @@
  *     collapsed aliases are gone, offshore 定海厅/南澳厅 are attached through the
  *     nearest-polity fallback;
  *   - at a drilled county view the same county gets exactly one label (the
- *     parcel and its seat point used to print the name twice).
+ *     parcel and its seat point used to print the name twice);
+ *   - v1.20: all 1,971 parcels are filed under the prefCell they overlap most
+ *     (23 official-name conflicts are resolved geometrically), 385 explicit
+ *     "未分县" fallback children cover the no-county prefectures/holes, the
+ *     opened prefecture outline is stroked after its county children, and 察哈尔
+ *     (no county polygons) shows a bounded, labelled fallback instead of a
+ *     blank area.
  */
 (async function () {
   const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
@@ -127,9 +133,30 @@
   const cells = A.state.countyData.prefCells || [];
   check(cells.length === 386, '1911 has 386 canonical prefecture cells');
   const nodeFeat = new Set(A.state.hierarchy.nodes.map(function (n) { return n.feature; }));
+  const nodeByFeat = new Map(A.state.hierarchy.nodes.map(function (n) { return [n.feature, n]; }));
   check(cells.every(function (f) { return nodeFeat.has(f); }), 'every 1911 canonical prefCell has a hierarchy node');
   const prefNodes = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'pref'; });
   check(prefNodes.length === 386, '1911 hierarchy contains exactly 386 pref nodes');
+  const fallbacks = A.state.countyData.fallbackCells || [];
+  check(fallbacks.length === 385, '1911 has 385 derived unassigned (未分县) cells (' + fallbacks.length + ')');
+  check(fallbacks.every(function (f) {
+    return !!(f._polysLon && f._polysLon.length) && typeof f.pi === 'number' &&
+      prefNodes.some(function (n) { return n.feature === cells[f.pi]; });
+  }), 'every unassigned cell has geometry and a valid prefCell parent');
+  check(fallbacks.every(function (f) {
+    const n = nodeByFeat.get(f);
+    return n && n.kind === 'fallback' && n.parent && n.parent.feature === cells[f.pi];
+  }), 'every unassigned cell is an actual child of its prefCell node');
+  check(parcels.every(function (p) {
+    const n = nodeByFeat.get(p);
+    return n && n.parent && n.parent.feature === cells[p.pi];
+  }), 'every 1911 parcel is filed under the prefCell with which it shares the largest area');
+  check(['崖州', '淄川县', '莱芜县'].every(function (name) {
+    const p = parcels.filter(function (x) { return x.n === name; })[0];
+    if (!p) return true;
+    const n = nodeByFeat.get(p);
+    return n && n.parent && n.parent.feature === cells[p.pi];
+  }), 'geometry-linked parcels (崖州/淄川县/莱芜县) sit under the prefecture that contains them');
   const cellNames = new Set(cells.map(function (f) { return f.n; }));
   check(['定海厅', '南澳厅'].every(function (n) { return cellNames.has(n); }),
     'offshore prefectures 定海厅/南澳厅 survive the canonical layer');
@@ -150,7 +177,17 @@
   A.expandNode(findNode('济南府', '山东'));
   await sleep(700);
   setViewAt(117.0, 36.7, 12.0); await sleep(350);
-  A.draw();
+  const strokeSeq = [];
+  const origStroke = proc.stroke;
+  proc.stroke = function () {
+    if (this.canvas && this.canvas.id === 'mapCanvas') strokeSeq.push({ w: this.lineWidth, dash: this.getLineDash().length });
+    return origStroke.apply(this, arguments);
+  };
+  try { A.draw(); } finally { proc.stroke = origStroke; }
+  const parcelStrokeIdx = strokeSeq.map(function (s) { return Math.abs(s.w - 0.72) < 0.03 ? 1 : 0; }).lastIndexOf(1);
+  const prefStrokeIdx = strokeSeq.map(function (s) { return Math.abs(s.w - 0.95) < 0.03 ? 1 : 0; }).lastIndexOf(1);
+  check(parcelStrokeIdx >= 0, 'opened 1911 counties are stroked (' + strokeSeq.length + ' stroke calls)');
+  check(prefStrokeIdx > parcelStrokeIdx, 'the opened prefecture outline is drawn after its county children');
   check(A.state._parcelDetailOn === true, 'close zoom switches 1911 parcels to the dense LOD');
   check(vertexCount(li) === li._geomDetail.polys.reduce(function (sum, poly) {
     return sum + poly.reduce(function (s, ring) { return s + ring.length; }, 0);
@@ -168,6 +205,24 @@
   check(vertexCount(li) === li._geomBase.polys.reduce(function (sum, poly) {
     return sum + poly.reduce(function (s, ring) { return s + ring.length; }, 0);
   }, 0), 'the overview frame draws the lighter 历城县 geometry');
+
+  /* 6. A prefecture with no county polygon (察哈尔, 1911) has an explicit
+   *    bounded 未分县 fallback child; opening it no longer leaves a blank
+   *    unbounded area under the county layer. */
+  await A.setYear(1911); await sleep(500);
+  const chahar = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'pref' && n.n === '察哈尔'; })[0];
+  check(!!chahar, '1911 hierarchy contains 察哈尔');
+  const anc = [];
+  let cur = chahar;
+  while (cur) { anc.unshift(cur); cur = cur.parent; }
+  anc.forEach(function (n) { A.expandNode(n); });
+  await sleep(350);
+  const chFallback = chahar.children.filter(function (n) { return n.kind === 'fallback'; })[0];
+  check(!!chFallback, '察哈尔 exposes a fallback child although it has no county polygon');
+  check(A.frontier().some(function (n) { return n === chFallback; }), 'the fallback child is in the opened frontier');
+  setViewAt(chahar.anchor[0], chahar.anchor[1], 6.0); await sleep(300);
+  const fallbackLabels = captureLabels();
+  check(fallbackLabels.indexOf('未分县') !== -1, 'the opened no-county prefecture is explicitly labelled 未分县');
 
   return { ok: true, checks: checks, closureBridges: bridges.length, fiefVertices: fiefCounts };
 })()

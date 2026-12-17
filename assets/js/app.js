@@ -432,6 +432,13 @@
       const b = cd.bounds[i];
       if (b._geomDetail) adoptFeatureGeometry(b, useDetail ? b._geomDetail : b._geomBase);
     }
+    // The v1.20 unassigned cells are clipped from the same two LOD layers as
+    // their county siblings; switch them together so shared edges never tear.
+    const extra = cd.fallbackCells || [];
+    for (let i = 0; i < extra.length; i++) {
+      const b = extra[i];
+      if (b._geomDetail) adoptFeatureGeometry(b, useDetail ? b._geomDetail : b._geomBase);
+    }
   }
 
   function preparePhase(ph) {
@@ -627,6 +634,7 @@
     if (P._prepared) return P;
     P.parcels.forEach(prepareFeature);
     P.prefCells.forEach(prepareFeature);
+    (P.fallbackCells || []).forEach(prepareFeature);
     P._prepared = true;
     return P;
   }
@@ -701,14 +709,16 @@
     const parcelData = lookup === 1911 ? prepareParcels1911() : null;
     const bounds = parcelData ? parcelData.parcels : [];
     const prefCells = parcelData ? parcelData.prefCells : null;
+    const fallbackCells = parcelData ? (parcelData.fallbackCells || []) : [];
     return {
       year: year, lookupYear: lookup, counties: counties, prefs: prefs, bounds: bounds,
-      prefCells: prefCells,
+      prefCells: prefCells, fallbackCells: fallbackCells,
       prefHit: (prefCells && prefCells.length) ? prefCells : polys,
       exact: lookup === year, baseline: lookup !== year,
       meta: {
         counties: counties.length, prefs: prefs.length, prefBounds: polys.length,
         bounds: bounds.length, prefCells: prefCells ? prefCells.length : 0,
+        fallbackCells: fallbackCells.length,
         lookupYear: lookup, exact: lookup === year,
         baseline: lookup !== year, source: 'CHGIS V6'
       }
@@ -929,6 +939,26 @@
       (prefByBase[b] = prefByBase[b] || []).push(n);
     });
     const prefPolys = prefNodes.filter(function (n) { return !n.point; }).sort(byAreaAsc);
+    // v1.20: 1911 parcel -> parent links are precomputed from the intersection
+    // area at build time.  The official CHGIS `p` field and the polygon layer
+    // disagree for 23 parcels (e.g. the 崖州 parcel is attributed to 琼州府);
+    // the map uses the geometric parent so a child can never open under a
+    // prefecture whose territory lies elsewhere.  `p` stays untouched as the
+    // official provenance field.  Unassigned territory (banners/native offices
+    // and frontier prefectures without county polygons) gets an explicit
+    // `未分县` fallback child derived from the same official prefCell outline.
+    const hasPrefCells = !!(state.countyData && state.countyData.prefCells && state.countyData.prefCells.length);
+    const prefNodeByFeature = new Map();
+    prefNodes.forEach(function (n) { if (n.feature) prefNodeByFeature.set(n.feature, n); });
+    if (hasPrefCells) {
+      (state.countyData.fallbackCells || []).forEach(function (fb) {
+        const pidx = typeof fb.pi === 'number' ? fb.pi : -1;
+        const parent = prefNodeByFeature.get(state.countyData.prefCells[pidx]);
+        if (!parent) return;
+        const node = makeNode('fallback', fb, { n: fb.n || parent.n, k: '未分县', p: parent.n });
+        attach(parent, node);
+      });
+    }
 
     // 4. Counties/parcels: matched to a prefecture by the official parent
     //    name first (tolerating 府/州/厅 suffixes), then by real containment;
@@ -938,7 +968,11 @@
       const node = makeNode(u.kind, u.feature, { n: u.n, k: u.k, p: u.p });
       if (!node.anchor) return;
       let parent = null;
-      if (u.p) {
+      if (hasPrefCells && u.kind === 'parcel') {
+        const pidx = typeof u.feature.pi === 'number' ? u.feature.pi : -1;
+        parent = prefNodeByFeature.get(state.countyData.prefCells[pidx]) || null;
+      }
+      if (!parent && u.p) {
         const cands = prefByBase[unitBaseName(u.p)];
         if (cands && cands.length) {
           if (cands.length === 1) parent = cands[0];
@@ -974,7 +1008,7 @@
   function nodeVisibleInLayers(node, layers) {
     if (node.role === 'neighbor') return !!layers.neighbors && neighborInScope(node.feature, state.period);
     if (node.kind === 'pref') return !!layers.prefectures;
-    if (node.kind === 'county' || node.kind === 'parcel' || node.kind === 'early') return !!layers.counties;
+    if (node.kind === 'county' || node.kind === 'parcel' || node.kind === 'fallback' || node.kind === 'early') return !!layers.counties;
     return true;
   }
   function nodeHasVisibleChildren(node, layers) {
@@ -1193,6 +1227,7 @@
     if (dom.legendCountyLabel) dom.legendCountyLabel.textContent = countyTitle;
     if (dom.legendPrefLabel) dom.legendPrefLabel.textContent = prc ? '府州界线' : '府州地块';
     if (dom.legendBounds) dom.legendBounds.hidden = !hasCountyCells;
+    if (dom.legendFallback) dom.legendFallback.hidden = !hasCountyCells;
     if (period.id === 'prc') {
       const c = state.countyMeta && state.countyMeta.counties;
       dom.legendMeta.textContent = '现行县级政区' + (c ? ' · ' + c + ' 个' : '') + ' · 含台湾地区';
@@ -1388,7 +1423,7 @@
       state.layers[input.dataset.layer] = input.checked;
       state.clickHistory.length = 0;
       if (!input.checked) {
-        if (input.dataset.layer === 'counties' && state.selected && (state.selected.kind === 'county' || state.selected.kind === 'parcel' || state.selected.kind === 'early')) closePlaceCard();
+        if (input.dataset.layer === 'counties' && state.selected && (state.selected.kind === 'county' || state.selected.kind === 'parcel' || state.selected.kind === 'fallback' || state.selected.kind === 'early')) closePlaceCard();
         if (input.dataset.layer === 'prefectures' && state.selected && state.selected.kind === 'pref') closePlaceCard();
       }
       updateLegendMeta();
@@ -2327,11 +2362,19 @@
     }
     const hex = nodeFillHex(node);
     const kind = node.kind;
+    if (kind === 'fallback') {
+      // Clearly distinguishable from a real county polygon: a pale parchment
+      // wash plus dashed edge of the same authoritative parent outline.
+      return {
+        fill: '#e7d8bd', alpha: 0.52,
+        stroke: 'rgba(92,71,40,.66)', lw: 0.9, dash: [5, 3]
+      };
+    }
     const alpha = kind === 'region' ? 0.84 : (kind === 'pref' ? 0.82 : 0.86);
     return {
       fill: hex, alpha: alpha,
-      stroke: kind === 'pref' || kind === 'parcel' ? 'rgba(42,34,23,.58)' : 'rgba(38,44,38,.52)',
-      lw: kind === 'region' ? 1.05 : (kind === 'pref' ? 0.85 : 0.6), dash: null
+      stroke: kind === 'pref' || kind === 'parcel' ? 'rgba(42,34,23,.62)' : 'rgba(38,44,38,.56)',
+      lw: kind === 'region' ? 1.1 : (kind === 'pref' ? 0.95 : 0.72), dash: null
     };
   }
   function drawHierarchy(ctx, phase, period, zoom, layers) {
@@ -2339,34 +2382,85 @@
     const expandedSet = getHierView().expanded;
     const v = state.view, w = state.w, hh = state.h;
     const points = [];
-    function drawPolygonNode(node) {
+    const polys = [];
+    // v1.20: collect the frontier first, then paint all fills, all strokes,
+    // and only then the points.  Filling/stroking one node at a time let a
+    // child's fill hide the shared edge of the next sibling and let a
+    // prefecture outline disappear under its own counties.  The reverse stroke
+    // pass draws children before parents, so the opened parent outline is
+    // always the last line on top.
+    function withNodeClip(node, fn) {
+      const par = node.parent;
+      // The 1911 county layer is clipped to its prefCell parent.  A parcel whose
+      // CHGIS geometry crosses the official prefecture boundary is trimmed on
+      // screen instead of painting over the neighbouring prefecture; the
+      // fallback cell and all prefecture-tier cells are already subsets.
+      if (par && par.kind === 'pref' && par.feature && par.feature._polysP && par.feature._polysP.length) {
+        ctx.save();
+        ctx.beginPath(); pathForFeature(ctx, par.feature);
+        ctx.clip('evenodd');
+        fn();
+        ctx.restore();
+      } else fn();
+    }
+    function drawPolygonFill(node) {
       const f = node.feature;
       if (!f || !f._polysP || !f._polysP.length) return;
       const paint = nodePaint(node);
       const outsideCulture = node.kind === 'polity' && node.role === 'neighbor' && phase.cul;
+      function paintFill() { fillFeature(ctx, f, paint.fill, paint.alpha); }
       if (outsideCulture) {
         ctx.save();
         ctx.beginPath(); pathForFeature(ctx, phase.cul);
         ctx.rect(-10000, -10000, w + 20000, hh + 20000);
         ctx.clip('evenodd');
+        withNodeClip(node, paintFill);
+        ctx.restore();
+      } else {
+        withNodeClip(node, paintFill);
       }
-      fillFeature(ctx, f, paint.fill, paint.alpha);
-      ctx.beginPath(); pathForFeature(ctx, f);
-      ctx.globalAlpha = 1; ctx.strokeStyle = paint.stroke; ctx.lineWidth = paint.lw;
-      ctx.setLineDash(paint.dash || []); ctx.lineJoin = 'round'; ctx.stroke(); ctx.setLineDash([]);
-      if (outsideCulture) ctx.restore();
+    }
+    function drawPolygonStroke(node) {
+      const f = node.feature;
+      if (!f || !f._polysP || !f._polysP.length) return;
+      const paint = nodePaint(node);
+      const outsideCulture = node.kind === 'polity' && node.role === 'neighbor' && phase.cul;
+      function paintStroke() {
+        ctx.beginPath(); pathForFeature(ctx, f);
+        ctx.globalAlpha = 1; ctx.strokeStyle = paint.stroke; ctx.lineWidth = paint.lw;
+        ctx.setLineDash(paint.dash || []); ctx.lineJoin = 'round'; ctx.stroke(); ctx.setLineDash([]);
+      }
+      if (outsideCulture) {
+        ctx.save();
+        ctx.beginPath(); pathForFeature(ctx, phase.cul);
+        ctx.rect(-10000, -10000, w + 20000, hh + 20000);
+        ctx.clip('evenodd');
+        withNodeClip(node, paintStroke);
+        ctx.restore();
+      } else {
+        withNodeClip(node, paintStroke);
+      }
     }
     function visit(node) {
       const kids = expandedSet.has(node) ? visibleChildrenOf(node, layers) : [];
-      if (!node.point) drawPolygonNode(node);
-      if (kids.length) { for (let i = 0; i < kids.length; i++) visit(kids[i]); }
-      else if (node.point) points.push(node);
+      if (!node.point) polys.push(node);
+      if (kids.length) {
+        // `未分县` cells are the base of a prefecture's subdivision, so they
+        // must paint before the real county parcels that overlay them.
+        const ordered = kids.slice().sort(function (a, b) {
+          const av = a.kind === 'fallback' ? 0 : 1, bv = b.kind === 'fallback' ? 0 : 1;
+          return av - bv;
+        });
+        for (let i = 0; i < ordered.length; i++) visit(ordered[i]);
+      } else if (node.point) points.push(node);
     }
     for (let i = 0; i < h.roots.length; i++) {
       const root = h.roots[i];
       if (!nodeVisibleInLayers(root, layers)) continue;
       visit(root);
     }
+    for (let i = 0; i < polys.length; i++) drawPolygonFill(polys[i]);
+    for (let i = polys.length - 1; i >= 0; i--) drawPolygonStroke(polys[i]);
     // Point units are drawn above polygons, as before (county seats above
     // their parcels).
     for (let i = 0; i < points.length; i++) {
@@ -2753,7 +2847,7 @@
 
   function drawHighlights(ctx) {
     const v = state.view, w = state.w, h = state.h;
-    function outline(f, fill, stroke, width, clipCul) {
+    function outline(f, fill, stroke, width, clipCul, clipNode) {
       if (!f) return;
       if (!f._polysP || !f._polysP.length) {
         if (!f.xy) return;
@@ -2766,6 +2860,9 @@
       }
       ctx.save();
       if (clipCul && state.phase && state.phase.cul) clipToFeature(ctx, state.phase.cul);
+      if (clipNode && clipNode.kind === 'pref' && clipNode.feature && clipNode.feature._polysP && clipNode.feature._polysP.length) {
+        ctx.beginPath(); pathForFeature(ctx, clipNode.feature); ctx.clip('evenodd');
+      }
       ctx.beginPath(); pathForFeature(ctx, f);
       if (fill) { ctx.fillStyle = fill; ctx.fill('evenodd'); }
       ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash([]); ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
@@ -2774,16 +2871,18 @@
     if (state.selected) {
       if (state.selected.kind === 'county' && state.selected.layer === 'county') {
         if (state.selected.parcel) {
-          outline(state.selected.parcel, rgba(tint, 0.20), 'rgba(251,243,226,.98)', 3.0, true);
-          outline(state.selected.parcel, null, rgba(tint, 0.95), 1.8, true);
+          const pclip = state.selected.node && state.selected.node.parent;
+          outline(state.selected.parcel, rgba(tint, 0.20), 'rgba(251,243,226,.98)', 3.0, true, pclip);
+          outline(state.selected.parcel, null, rgba(tint, 0.95), 1.8, true, pclip);
           outline(state.selected.feature, null, 'rgba(253,247,234,.95)', 2.2, true);
         } else {
           outline(state.selected.feature, rgba(tint, 0.22), 'rgba(251,243,226,.96)', 3.2, true);
           outline(state.selected.feature, null, rgba(tint, 0.95), 1.8, true);
         }
-      } else if (state.selected.kind === 'pref' || state.selected.kind === 'parcel') {
-        outline(state.selected.feature, rgba(tint, 0.16), 'rgba(251,243,226,.96)', 2.8, true);
-        outline(state.selected.feature, null, rgba(tint, 0.92), 1.6, true);
+      } else if (state.selected.kind === 'pref' || state.selected.kind === 'parcel' || state.selected.kind === 'fallback') {
+        const pclip = state.selected.node && state.selected.node.parent;
+        outline(state.selected.feature, rgba(tint, 0.16), 'rgba(251,243,226,.96)', 2.8, true, pclip);
+        outline(state.selected.feature, null, rgba(tint, 0.92), 1.6, true, pclip);
       } else if (state.selected.kind === 'polity' || state.selected.kind === 'region') {
         outline(state.selected.feature, rgba(tint, 0.12), 'rgba(251,243,226,.96)', 2.8, true);
         outline(state.selected.feature, null, rgba(tint, 0.92), 1.6, true);
@@ -2791,10 +2890,10 @@
     }
     if (state.hover) {
       if (state.hover.kind === 'county' && state.hover.layer === 'county') {
-        if (state.hover.parcel) outline(state.hover.parcel, rgba(tint, 0.10), 'rgba(253,247,234,.92)', 2.2, true);
+        if (state.hover.parcel) outline(state.hover.parcel, rgba(tint, 0.10), 'rgba(253,247,234,.92)', 2.2, true, state.hover.node && state.hover.node.parent);
         else outline(state.hover.feature, rgba(tint, 0.13), 'rgba(253,247,234,.95)', 2.8, true);
       }
-      else if (state.hover.kind === 'pref' || state.hover.kind === 'parcel') outline(state.hover.feature, rgba(tint, 0.11), 'rgba(253,247,234,.92)', 2.0, true);
+      else if (state.hover.kind === 'pref' || state.hover.kind === 'parcel' || state.hover.kind === 'fallback') outline(state.hover.feature, rgba(tint, 0.11), 'rgba(253,247,234,.92)', 2.0, true, state.hover.node && state.hover.node.parent);
       else if (state.hover.kind === 'county') outline(state.hover.feature, null, 'rgba(253,247,234,.9)', 2.3);
       else if (state.hover.kind === 'region') outline(state.hover.feature, rgba(184,134,43,.07), 'rgba(184,134,43,.6)', 1.4, true);
       else if (state.hover.kind === 'polity') outline(state.hover.feature, null, 'rgba(250,245,232,.55)', 1.5);
@@ -2885,6 +2984,7 @@
         }
       });
       hv.frontier.forEach(function (node) {
+        if (node.kind === 'fallback') return;
         if (!node.point && node.feature && node.feature._polysP && node.feature._polysP.length) {
           polyIndex.set(node, polyOrder.length);
           polyOrder.push({ feature: node.feature, role: node.role || node.feature.r || 'neighbor', anchor: node.anchor || node.feature._anchor, node: node });
@@ -2928,6 +3028,16 @@
             if (sw < 12 || sh < 10) return;
           }
           addCand(cands, { text: node.n, anchor: anchor, size: zoom > 7 ? 11.6 : 10.5, priority: 40, weight: 500, font: 'ui', color: 'rgba(38,47,41,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: node.kind, role: node.role || '', feature: f, node: node, polyIndex: pidx, importance: f._area || 0, screenW: sw, screenH: sh });
+        } else if (node.kind === 'fallback') {
+          // A large unassigned block (e.g. all of 察哈尔, where CHGIS has
+          // banners/points but no county polygons) is explicitly marked so the
+          // opened prefecture does not read as a missing subdivision.
+          if (state.countyKey === 'modern') return;
+          const par = node.parent;
+          const parArea = par && par.feature ? (par.feature._area || 0) : 0;
+          if (zoom < 2.75 || !parArea || (node.feature._area || 0) < parArea * 0.18) return;
+          if (!node.anchor) return;
+          addCand(cands, { text: '未分县', anchor: node.anchor, size: 10.2, priority: 28, weight: 500, font: 'ui', color: 'rgba(92,67,33,.82)', halo: 'rgba(252,246,231,.86)', spacing: 1.2, isLabel: true, kind: 'fallback', role: '', feature: node.feature, node: node, polyIndex: pidx, noCover: true, importance: node.feature._area || 0 });
         } else if (node.kind === 'early') {
           addCand(cands, { text: node.n, anchor: node.anchor, size: 9.8, priority: 66, weight: 500, font: 'ui', color: 'rgba(84,56,31,.86)', halo: 'rgba(250,246,237,.82)', spacing: 0, isLabel: true, kind: 'earlypoint', role: node.role || '', feature: node.feature, node: node, polyIndex: pidx });
         }
@@ -3376,6 +3486,7 @@
       return { kind: 'parcel', feature: node.feature, layer: 'parcel', node: node };
     }
     if (node.kind === 'county') return { kind: 'county', feature: node.feature, layer: 'county', node: node };
+    if (node.kind === 'fallback') return { kind: 'fallback', feature: node.feature, layer: 'fallback', node: node };
     if (node.kind === 'early') return { kind: 'early', point: node.feature, layer: 'early', node: node };
     return null;
   }
@@ -3415,6 +3526,11 @@
       // their unsimplified source polygon steal clicks inside that mask.
       const role = node.role || (node.feature && node.feature.r) || '';
       if (role === 'neighbor' && state.phase && state.phase.cul && pointInFeature(state.phase.cul, ll)) continue;
+      // Children are clipped to their prefCell parent when painted, so the
+      // hit test must apply the same mask (otherwise an invisible sliver of a
+      // misaligned parcel outside its parent would remain clickable).
+      if (node.kind !== 'fallback' && node.parent && node.parent.kind === 'pref' &&
+          node.parent.feature && !pointInFeature(node.parent.feature, ll)) continue;
       return hitForNode(node);
     }
     return null;
@@ -3440,6 +3556,8 @@
     } else if (hit.kind === 'parcel') {
       const f = hit.feature;
       html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级') + '</i><span>县级地块</span>';
+    } else if (hit.kind === 'fallback') {
+      html = '<b>' + escapeHtml(hit.feature.n) + '</b><i>未分县</i><span>府辖地方 · 无县级多边形</span>';
     } else if (hit.kind === 'region') {
       html = '<b>' + escapeHtml(hit.feature.n) + '</b><i>' + escapeHtml(hit.feature.k || '高级政区') + '</i><span>高级政区</span>';
     } else if (hit.kind === 'polity') {
@@ -3469,7 +3587,7 @@
     if (a === b) return true; if (!a || !b) return false;
     if (a.node && b.node) return a.node === b.node;
     if (a.kind !== b.kind) return false;
-    if (a.kind === 'county' || a.kind === 'region' || a.kind === 'polity' || a.kind === 'pref' || a.kind === 'parcel') return a.feature === b.feature;
+    if (a.kind === 'county' || a.kind === 'region' || a.kind === 'polity' || a.kind === 'pref' || a.kind === 'parcel' || a.kind === 'fallback') return a.feature === b.feature;
     if (a.kind === 'early') return a.point === b.point;
     return false;
   }
@@ -3627,14 +3745,28 @@
       const f = hit.feature;
       const meta = state.countyMeta || {};
       const yearText = meta.baseline ? '1911 年（民国暂用）' : (formatYear(meta.lookupYear || state.countyKey) + ' 年');
+      const geoParent = hit.node && hit.node.parent && hit.node.parent.kind === 'pref' ? hit.node.parent.n : '';
+      const parentConflict = !!(geoParent && f.p && unitBaseName(geoParent) !== unitBaseName(f.p));
       dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">县级地块</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
         '<div class="pc-crumbs">' + crumbsHTML([f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
         '<div class="pc-grid">' +
           '<div class="pc-cell"><b>类型</b><span>' + escapeHtml(f.k || '县级') + '</span></div>' +
-          (f.p ? '<div class="pc-cell"><b>上级</b><span>' + escapeHtml(f.p) + '</span></div>' : '') +
+          (f.p ? '<div class="pc-cell"><b>官方上级</b><span>' + escapeHtml(f.p) + '</span></div>' : '') +
+          (parentConflict ? '<div class="pc-cell"><b>图面归属</b><span>' + escapeHtml(geoParent) + '</span></div>' : '') +
           '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>' +
         '</div>' +
-        '<p class="pc-note">1911 年官方县级地块，经拓扑清理后填色显示；本块暂时无法与同年县治点一一配对，故不列治所今地。</p>';
+        '<p class="pc-note">1911 年官方县级地块，经拓扑清理后填色显示；本块暂时无法与同年县治点一一配对，故不列治所今地。' +
+        (parentConflict ? '官方 CHGIS 父名与本块的最大相交府府面不一致，图面按几何父府挂载，官方字段未改写。' : '') + '</p>';
+    } else if (hit.kind === 'fallback') {
+      const f = hit.feature;
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">府辖未分县区域</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+        '<div class="pc-crumbs">' + crumbsHTML([{ text: f.p || f.n, cls: 'crumb-top' }, { text: '未分县', cls: 'crumb-now' }]) + '</div>' +
+        '<div class="pc-grid">' +
+          '<div class="pc-cell"><b>类型</b><span>府/厅/州辖地方 · 未分县</span></div>' +
+          '<div class="pc-cell"><b>边界来源</b><span>府级官方多边形扣除县级地块后的余域</span></div>' +
+          '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · 1911 年</span></div>' +
+        '</div>' +
+        '<p class="pc-note">这片区域在 CHGIS 1911 年图层中没有县级多边形（多为旗、盟、土司或边地府厅），因此以府级官方边界托底，不伪造县界或泰森多边形。</p>';
     } else if (hit.kind === 'polity') {
       const f = hit.feature, role = f.r || 'neighbor';
       const roleText = ROLE_LABELS[role] || '政权';
@@ -3821,7 +3953,7 @@
       fitBtn: $('#fitBtn'), eurasiaBtn: $('#eurasiaBtn'), layersBtn: $('#layersBtn'), zoomInBtn: $('#zoomInBtn'), zoomOutBtn: $('#zoomOutBtn'),
       neighborLayerSub: $('#neighborLayerSub'),
       layerPanel: $('#layerPanel'), mapStatus: $('#mapStatus'), mapStatusText: $('#mapStatusText'),
-      legendMeta: $('#legendMeta'), legendBounds: $('#legendBounds'), legendRegimeSwatch: $('#legendRegimeSwatch'), legendJimiSwatch: $('#legendJimiSwatch'), countyLayerTitle: $('#countyLayerTitle'), countyLayerSub: $('#countyLayerSub'), prefLayerTitle: $('#prefLayerTitle'), prefLayerSub: $('#prefLayerSub'), legendCountyLabel: $('#legendCountyLabel'), legendPrefLabel: $('#legendPrefLabel'), mapScale: $('#mapScale'), mapToast: $('#mapToast'), placeCard: $('#placeCard'), hoverTip: $('#hoverTip'), mapHint: $('#mapHint'),
+      legendMeta: $('#legendMeta'), legendBounds: $('#legendBounds'), legendFallback: $('#legendFallback'), legendRegimeSwatch: $('#legendRegimeSwatch'), legendJimiSwatch: $('#legendJimiSwatch'), countyLayerTitle: $('#countyLayerTitle'), countyLayerSub: $('#countyLayerSub'), prefLayerTitle: $('#prefLayerTitle'), prefLayerSub: $('#prefLayerSub'), legendCountyLabel: $('#legendCountyLabel'), legendPrefLabel: $('#legendPrefLabel'), mapScale: $('#mapScale'), mapToast: $('#mapToast'), placeCard: $('#placeCard'), hoverTip: $('#hoverTip'), mapHint: $('#mapHint'),
       regimeCount: $('#regimeCount'), regimeList: $('#regimeList'), cultureChips: $('#cultureChips'), cultureDesc: $('#cultureDesc'), cultureCount: $('#cultureCount'),
       tbPeriod: $('#tbPeriod'), tbYear: $('#tbYear'), tbPrefix: $('#tbPrefix'), tbEraShort: $('#tbEraShort'), tbFoot: $('#tbFoot'),
       playBtn: $('#playBtn'), yearBack: $('#yearBack'), yearFwd: $('#yearFwd'), yearInput: $('#yearInput'), yearGo: $('#yearGo'),

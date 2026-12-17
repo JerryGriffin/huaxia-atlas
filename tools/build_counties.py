@@ -18,6 +18,7 @@ import glob
 import json
 import math
 import os
+import re
 import sys
 
 root = sys.argv[1]
@@ -26,6 +27,7 @@ import shapefile
 from shapely import set_precision
 from shapely.geometry import shape, Polygon
 from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
 RAW = os.path.join(root, '.build', 'raw')
 OUT = os.path.join(root, 'data', 'counties')
@@ -161,6 +163,208 @@ def normalize_pref_type_1911(value):
     }.get(value, value)
 
 
+def _polygon_parts(geom):
+    if geom is None or geom.is_empty:
+        return []
+    if geom.geom_type == 'Polygon':
+        return [geom]
+    if geom.geom_type == 'MultiPolygon':
+        return list(geom.geoms)
+    out = []
+    for part in getattr(geom, 'geoms', []):
+        out.extend(_polygon_parts(part))
+    return out
+
+
+def _load_land_union():
+    path = os.path.join(root, '.build', 'ne', 'ne_50m_land.geojson')
+    if not os.path.exists(path):
+        return None
+    try:
+        feats = json.load(open(path, encoding='utf-8')).get('features', [])
+        return unary_union([shape(f['geometry']).buffer(0) for f in feats if f.get('geometry')])
+    except Exception as exc:
+        print('  warning: Natural Earth land mask unavailable:', exc)
+        return None
+
+
+def _close_pref_partition_holes(kept, land=None, min_land_fraction=0.9, max_rounds=4):
+    """Close numerical gaps between adjacent canonical prefCells.
+
+    The source pref polygons are independently simplified, so their shared
+    edges leave thousands of metre-scale slivers (0.0002 square degrees or
+    less).  Each *land* hole of the union is handed to the adjacent cell with
+    the longest shared boundary.  Holes that are mostly water are preserved:
+    CHGIS prefecture polygons legitimately exclude lakes/estuaries, and the
+    renderer clips cells to Natural Earth land anyway.  No new boundary is
+    invented - the hole edge is already the union of the neighbouring source
+    edges.
+    """
+    filled = 0
+    skipped_water = 0
+    for _round in range(max_rounds):
+        if not kept:
+            break
+        geoms = [item['geom'] for item in kept]
+        union = unary_union(geoms)
+        holes = []
+        for poly in _polygon_parts(union):
+            for ring in poly.interiors:
+                holes.append(Polygon(ring))
+        if not holes:
+            break
+        tree = STRtree(geoms)
+        by_cell = {}
+        for hole in holes:
+            if hole.area <= 1e-11:
+                continue
+            if land is not None:
+                land_frac = hole.intersection(land).area / hole.area
+                if land_frac < min_land_fraction:
+                    skipped_water += 1
+                    continue
+            best_i, best_shared, best_dist = None, -1.0, float('inf')
+            for j in tree.query(hole):
+                j = int(j)
+                shared = geoms[j].boundary.intersection(hole.boundary).length
+                dist = geoms[j].distance(hole)
+                if shared > best_shared + 1e-12 or (abs(shared - best_shared) <= 1e-12 and dist < best_dist):
+                    best_i, best_shared, best_dist = j, shared, dist
+            if best_i is None:
+                best_i = int(tree.nearest(hole))
+            by_cell.setdefault(best_i, []).append(hole)
+        if not by_cell:
+            break
+        round_filled = 0
+        for idx, hs in by_cell.items():
+            kept[idx]['geom'] = unary_union([kept[idx]['geom']] + hs).buffer(0)
+            round_filled += len(hs)
+        filled += round_filled
+        if round_filled == 0:
+            break
+    return filled, skipped_water
+
+
+def _base_pref_name(name):
+    s = re.sub(r'\s+', '', str(name or ''))
+    s = re.sub(r'（[^）]*）|\([^)]*\)', '', s)
+    while True:
+        nxt = re.sub(r'(直隶州|直隶厅|军民府|宣慰司|宣抚司|安抚司|招讨司|长官司|府|州|厅|县|军|监)$', '', s)
+        if nxt == s:
+            break
+        s = nxt
+    out = s or str(name or '').strip()
+    return {'雅安': '雅州', '阿尔泰': '阿尔泰地区'}.get(out, out)
+
+
+def _link_1911_geometry(parcels, pref_cells):
+    """Attach each parcel to the 1911 prefCell it geometrically belongs to.
+
+    Cross-validation uses three independent witnesses: the parcel polygon, the
+    official `p` attribute, and the canonical prefCell polygons.  The largest
+    geometric overlap is the map hierarchy parent; the official string stays
+    untouched on the parcel for provenance.  This is what keeps a parcel from
+    opening under a prefecture whose polygon lies elsewhere (e.g. 崖州 parcel
+    under 琼州府 in the raw attribute table).
+    """
+    pref_geoms = [g_to_geom(item['g']).buffer(0) for item in pref_cells]
+    pref_areas = [g.area for g in pref_geoms]
+    tree = STRtree(pref_geoms)
+    by_base = {}
+    for i, item in enumerate(pref_cells):
+        by_base.setdefault(_base_pref_name(item.get('n')), []).append(i)
+    reassigned = []
+    for item in parcels:
+        p = g_to_geom(item['g']).buffer(0)
+        best_i, best_key = None, None
+        official = item.get('p')
+        official_base = _base_pref_name(official)
+        for j in tree.query(p):
+            j = int(j)
+            inter = p.intersection(pref_geoms[j]).area
+            if inter <= 0:
+                continue
+            official_ok = j in by_base.get(official_base, ())
+            key = (inter, 1 if official_ok else 0, -pref_areas[j])
+            if best_key is None or key > best_key:
+                best_i, best_key = j, key
+        if best_i is None:
+            # Extremely rare: no area overlap.  Fall back to the official name,
+            # then to the nearest prefCell so no sourced parcel is dropped.
+            if by_base.get(official_base):
+                best_i = by_base[official_base][0]
+            else:
+                best_i = int(tree.nearest(p))
+        item['pi'] = int(best_i)
+        if official_base and _base_pref_name(pref_cells[best_i].get('n')) != official_base:
+            reassigned.append((item.get('n'), official, pref_cells[best_i].get('n')))
+    print('  1911 parcel -> pref geometry links:', len(parcels),
+          '| official-name conflicts resolved by geometry:', len(reassigned))
+    if reassigned:
+        print('   examples:', '; '.join('%s: %s -> %s' % r for r in reassigned[:6]))
+    return reassigned
+
+
+def _build_1911_fallback_cells(parcels, pref_cells, min_component_area=0.0005, detail_min_component_area=0.01):
+    """Build honest '未分县' completion cells for 1911 subdivision views.
+
+    CHGIS has no county polygon for several banners/native offices and for the
+    large frontier prefectures.  We subtract the parcels that belong to each
+    prefCell and keep the remainder as a fallback cell when its largest
+    component is visibly significant.  The remainder's edges are inherited from
+    the authoritative prefCell boundary and county parcel boundaries; no centre
+    points, Voronoi cells or invented internal borders are added.  It is
+    labelled `未分县` rather than masquerading as a county.
+    """
+    groups = {}
+    for i, item in enumerate(parcels):
+        groups.setdefault(int(item.get('pi', -1)), []).append(item)
+    pref_geoms = [g_to_geom(item['g']).buffer(0) for item in pref_cells]
+    fallbacks = []
+    total_parts = 0
+    for j, item in enumerate(pref_cells):
+        pref = pref_geoms[j]
+        members = groups.get(j, [])
+        base_union = unary_union([g_to_geom(m['g']).buffer(0) for m in members]) if members else None
+        detail_union = unary_union([g_to_geom(m['gd']).buffer(0) for m in members]) if members and all(m.get('gd') for m in members) else None
+        rem = pref.difference(base_union) if base_union is not None else pref
+        parts = [p for p in _polygon_parts(rem) if p.area > 0.00001]
+        if not parts:
+            continue
+        largest_part = max(p.area for p in parts)
+        if largest_part < min_component_area:
+            continue
+        rem = unary_union(parts).buffer(0)
+        det = None
+        # Store the 20% detail copy only for cells with a visually significant
+        # component; the remainder are sub-0.01-square-degree seam fillers that
+        # the prefCell fill already backs at every zoom.  This keeps the
+        # 1911 payload compact without hiding any macro hole.
+        if detail_union is not None and largest_part >= detail_min_component_area:
+            remd = pref.difference(detail_union)
+            dparts = [p for p in _polygon_parts(remd) if p.area > 0.00001]
+            if dparts:
+                det = unary_union(dparts).buffer(0)
+        pg = geometry_to_g(set_precision(rem, 0.000001, mode='valid_output'), 6)
+        if pg is None:
+            continue
+        cell = {
+            'n': item.get('n') or '', 'k': '未分县',
+            'p': item.get('n') or '', 'pi': j,
+            'xy': [round(rem.representative_point().x, 3), round(rem.representative_point().y, 3)],
+            'g': pg,
+        }
+        if det is not None:
+            dg = geometry_to_g(set_precision(det, 0.000001, mode='valid_output'), 6)
+            if dg is not None:
+                cell['gd'] = dg
+        fallbacks.append(cell)
+        total_parts += len(parts)
+    print('  1911 unassigned fallback cells:', len(fallbacks), 'parts:', total_parts,
+          'threshold:', min_component_area)
+    return fallbacks
+
+
 def canonical_1911_pref_cells(pref_point_types):
     """Build the 1911 prefecture cells from the authoritative layers.
 
@@ -265,7 +469,17 @@ def canonical_1911_pref_cells(pref_point_types):
     except Exception as exc:
         print('  warning: could not extend canonical pref coverage from old layer:', exc)
 
-    out = []
+    # Close metre-scale slivers between adjacent cells.  Shared borders in the
+    # source were simplified independently, so their union leaves thousands of
+    # tiny interior rings; those are land gaps, not lakes.  Water-dominated
+    # holes are intentionally preserved and the renderer masks cells to the
+    # Natural Earth land outline.
+    land = _load_land_union()
+    filled_pre, water_pre = _close_pref_partition_holes(kept, land)
+    print('  closed pre-precision pref-cell land holes:', filled_pre,
+          '| preserved water holes:', water_pre)
+
+    rounded = []
     for item in kept:
         g = item['geom']
         if g.is_empty:
@@ -277,6 +491,17 @@ def canonical_1911_pref_cells(pref_point_types):
         # would break the layer partition.  The coordinates are written at
         # the same 7-decimal precision.
         g = set_precision(g, 0.0000001, mode='valid_output')
+        if not g.is_empty:
+            rounded.append({'n': item['n'], 'k': item['k'], 'geom': g})
+    # set_precision can reopen hairline slits; close them again on the exact
+    # geometry that will be serialized.
+    filled_post, water_post = _close_pref_partition_holes(rounded, land)
+    print('  closed post-precision pref-cell land holes:', filled_post,
+          '| preserved water holes:', water_post)
+
+    out = []
+    for item in rounded:
+        g = item['geom']
         if g.is_empty:
             continue
         pg = geometry_to_g(g, 7)
@@ -360,12 +585,15 @@ def load_cleaned_1911(pref_point_types=None):
             item['gd'] = dg
             detailed += 1
     print('cleaned 1911 parcels', len(parcels), 'detailed', detailed, 'prefCells', len(pref_cells))
+    _link_1911_geometry(parcels, pref_cells)
+    fallback_cells = _build_1911_fallback_cells(parcels, pref_cells)
     return {
-        'src': 'CHGIS V6 / mapshaper clean counties; canonical 1911 prefCells',
+        'src': 'CHGIS V6 / mapshaper clean counties; canonical 1911 prefCells; geometry-linked parcels',
         'year': 1911,
         'lod': {'overview': '5pct', 'detail': '20pct'},
         'parcels': parcels,
         'prefCells': pref_cells,
+        'fallbackCells': fallback_cells,
     }
 
 
