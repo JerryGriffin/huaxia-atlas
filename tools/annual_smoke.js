@@ -35,6 +35,25 @@
   const y1820 = await go(1820);
   check(y1820.countyData.counties.length === 1858, '1820 official slice: 1858 de-duplicated seats');
   check(y1820.countyMeta.prefBounds === 332, '1820 has 332 CHGIS prefecture polygons');
+  const prefNodes1820 = y1820.hierarchy.nodes.filter(function (n) { return n.kind === 'pref'; });
+  check(['吉林', '张家口厅', '独石口厅'].every(function (name) {
+    return prefNodes1820.filter(function (n) { return n.n === name; }).length === 1;
+  }), '1820 official slice and polygon seats do not create duplicate prefecture nodes');
+  function nearDegree(a, b) {
+    if (!a || !b) return Infinity;
+    const mid = ((a[1] + b[1]) / 2) * Math.PI / 180;
+    return Math.hypot((a[0] - b[0]) * Math.cos(mid), a[1] - b[1]);
+  }
+  const nearDuplicatePrefs1820 = [];
+  for (let i = 0; i < prefNodes1820.length; i++) {
+    for (let j = i + 1; j < prefNodes1820.length; j++) {
+      const a = prefNodes1820[i], b = prefNodes1820[j];
+      if (a.n !== b.n) continue;
+      if (nearDegree(a.anchor, b.anchor) <= 0.5) nearDuplicatePrefs1820.push(a.n);
+    }
+  }
+  check(nearDuplicatePrefs1820.length === 0,
+    '1820 has no near-identical duplicate prefecture nodes (' + nearDuplicatePrefs1820.slice(0, 5).join('、') + ')');
 
   const y1850 = await go(1850);
   check(y1850.countyData.counties.length === 1463, '1850 time series: 1463 seats');

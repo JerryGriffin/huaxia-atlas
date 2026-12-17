@@ -106,6 +106,7 @@ py tools/build_culture.py .
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
 | `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、高级政区缺环的政权名标注与父级命中回退 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
+| `audit_chgis_years.js` | `.build/raw/` CHGIS 原始 GeoJSON、`data/counties/annual/`（Node 离线） | 对 -221—1911 共 2,132 个历年做计数与记录级对照，统计县治/府州/府治点的缺失、源内重复与展示层去重结果；写入 `docs/CHGIS_YEAR_AUDIT.md` |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
 
@@ -124,6 +125,8 @@ py tools/build_culture.py .
 `data/counties/annual/slices.js` 的 `window.AtlasData.annualSlices['1820']` / `['1911']` 保存 CHGIS 官方 1820/1911 县治点切片，含官方上级字段 `p`。1911 年县级/府州地块不在这个文件中，单独存于 `parcels-1911.js`。跨桶存续的要素会复制进每个覆盖它的桶，浏览器只需加载当前年份所在的一个桶。
 
 - 浏览器在 `app.js` 中按当前年份取对应桶并过滤 `b <= y <= e`；父级取 `pp` 中第一个当年有效的府州（旧数据无 `pp` 时回退到逐点点面判断）。前 221—1911 使用逐年时间序列；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注基准；1949 年后改用 `modern.js`。当前 `year.max=1911`，因此 1912 年后的分支和数据文件虽保留但不会在页面加载；年份输入框与搜索框对超出范围的年份会提示范围错误，程序接口 `setYear` 与测试则将超界值夹到 1911。
+- **展示层重复去重（v1.23）**：`dedupeAnnualSeats()` 只合并同名同型同坐标的精确重复县治点；`dedupePrefSeats()` 对同名、同型、间距 <0.5° 的府治点按“官方 1820/1911 切片点优先”去重；`dedupePrefPolys()` 对同名、近址、年份重叠的府州面按直隶州厅 > 府 > 州厅军路等秩次、较长时段、较晚起始年保留。去重只改变展示，不改写 `seats`/`prefSeats`/`prefPolys` 源数组；`countyMeta.prefBounds` 仍记录当期源府州面数。县治近址但坐标不同的源内冲突不在程序层擅自裁决，保留并在审计报告中逐类列出。
+- **CHGIS 逐年审计（v1.23）**：`node tools/audit_chgis_years.js . docs/CHGIS_YEAR_AUDIT.md` 读 `.build/raw/` 原始 GeoJSON 与年度分桶，逐年比较数量与“名称+类型+坐标（容差 0.002°）”，并统计/解释展示层去重。当前结果：非 1820/1911 的 2,130 年县治、府州面、府治点覆盖缺失 0；1820/1911 官方切片 1,859/2,154 条逐条对应官方 shapefile，去重后展示 1,858/2,153；县治近址重复 6,090 个“年×重复对”、涉及 38 个名称，保留待考；府治点、府州面分别去除 6,313、390 个“年×要素”重复实例。审计不证明逐段边界已获史料确证。
 
 `data/counties/parcels-1911.js` 的 `window.AtlasData.parcels1911` 包含：
 
