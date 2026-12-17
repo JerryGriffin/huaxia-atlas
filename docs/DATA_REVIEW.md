@@ -575,6 +575,7 @@ node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000
 - `quality_smoke.js`：37 项 PASS、0 FAIL；`all_years_smoke.js`：2,957 个可选年全部通过，缺树 0/0/0/0。
 - 10 个浏览器烟雾测试：annual 16、culture 40、style 61、geo 33、neighbor 73、interaction 22、quality 37、label 12、hierarchy 73、all_years 5 项，均 `ok: true`、0 FAIL。
 - `validate_gapfix.py`、`validate_map_quality.py`、`validate_admin_data.py` 继续通过（本轮未改源几何、补片、文化圈、1911 地块及层级默认口径）。
+- 目视：`docs/preview-tang-gap-labels.png`（742 年、唐已展开、3.2×；河北道以北及河东北部的父色缺环显示「唐」，不再是无名色块；突厥等邻国仍位于各自可见区域）。
 
 ### 21.4 证据边界
 
