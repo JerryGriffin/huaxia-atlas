@@ -147,7 +147,7 @@ py tools/validate_hartwell_fills.py .
 
 `data/hartwell-fills/<bucket>.js` 的 `window.AtlasData.hartwellFills[bucketId]` 保存 Hartwell GIS v5 府级补全要素（仅 5 个目标阶段；其余桶为空数组，仍需文件存在）：
 
-- 字段：`n`、`k`（取当年 CHGIS 府治记录）、`b`/`e`（有效年段，含端点）、`xy`（CHGIS 府治点锚）、`g`（WGS84 `Polygon/MultiPolygon`，由 Hartwell v5 府级面裁到 CHGIS 高级政区面、再扣除同区 CHGIS 真实府州面得到）、`hartwell: 1`、`hy`（Hartwell 切片年 741/1080/1200/1391）、`hsrc: 'Hartwell GIS v5'`。跨桶年段复制到每个覆盖桶；构建期按相同几何合并相邻年段（合并前 2,105 → 855 个要素，1,143 条桶副本，约 6.3 MB）。
+- 字段：`n`、`k`（取当年 CHGIS 府治记录）、`b`/`e`（有效年段，含端点）、`xy`（CHGIS 府治点锚）、`g`（WGS84 `Polygon/MultiPolygon`，由 Hartwell v5 府级面裁到 CHGIS 高级政区面、再扣除同区 CHGIS 真实府州面得到）、`hartwell: 1`、`hy`（Hartwell 切片年 741/1080/1200/1391）、`hsrc: 'Hartwell GIS v5'`。跨桶年段复制到每个覆盖桶；构建期按相同几何合并相邻年段，并清除面积 <1e-3 平方度的碎屑部件与针孔（合并前 2,105 → 854 个要素，1,142 条桶副本，约 6.3 MB）。
 - 目标阶段与切片：`s_tang_a5` 739—755 → 741；`s_tang_b0b` 758—763 → 741（最近的唐切片，卡片明确写 741 年切片）；`s_beisong_b1` 1073—1104 → 1080；`s_nansong_a` 1142—1206 → 1200；`s_ming_a0` 1389—1407 → 1391。没有 1290 年府级切片，元阶段不补。选择规则为：对每个 Hartwell 多边形，取其内部距质心最近的当年有效府治点；仅当该点没有同来源 CHGIS 府州面时，才把该 Hartwell 多边形写入；同一高级政区/年段内后用的 Hartwell 多边形会扣除已用部分（消除 1080 源内约 1.4 平方度的自重叠）。
 - 运行期：`ensureYearData` 按桶加载 `data/hartwell-fills/<bucket>.js`；`buildAnnualView` 将其与 CHGIS `prefPolys` 合并、按年段过滤，CHGIS 面在重名时优先；Hartwell 要素不写入 `countyMeta.prefBounds`，另计 `countyMeta.hartwellFills`；卡片/悬停标「Hartwell v5 补全」及 `hy`，资料卡注明来源。`buildHierarchy` 只用非 Hartwell 面做县治父级回退，Hartwell 补全面不认领无父县治。`py tools/validate_hartwell_fills.py .` 校验来源/几何/环/锚点与同区裁剪后重叠。
 - **不是逐年精确边界**：Hartwell 是 741/1080/1200/1391 静态学术切片，按现代县界单元近似拼合并简化，且 758—763 用 741 近邻；卡片和文档必须保留切片年份与来源，不把它说成 CHGIS 时间序列。Hartwell 同样没有覆盖或代表点已有 CHGIS 面的区域保持原缺环；道/路/省面缺失与其它阶段不受影响。

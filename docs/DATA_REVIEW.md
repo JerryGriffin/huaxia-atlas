@@ -689,10 +689,10 @@ node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000
 
 ### 24.3 规模与覆盖
 
-- 生成 855 个去重补全要素（构建期合并相同几何相邻年段前 2,105 个；22 桶复制后 1,143 条，约 6.3 MB）。按抽样年有效数：742 年 163、760 年 159、1080 年 140、1200 年 153、1391 年 3。
+- 生成 854 个去重补全要素（构建期合并相同几何相邻年段前 2,105 个；22 桶复制后 1,142 条，约 6.3 MB）。按抽样年有效数：742 年 163、760 年 159、1080 年 140、1200 年 153、1391 年 3。输出清除面积 <1e-3 平方度（约 12 km²）的碎屑部件与针孔（清理前采样年 <0.001 平方度部件 149 个、针孔 23 个，合计面积 0.03/0.00016 平方度），避免采样区域出现离岸散点或假孔洞。
 - 742 年河南道由原 5 个 CHGIS 府州面变为 33 个府州面（28 个 Hartwell 补全），34 个府级子节点中仅余 1 个仅有治所点的府治；742 年关内道 0 个 CHGIS 府州面、补得 19 个 Hartwell 府州；760 年山南西道 0 个 CHGIS 府州面，15 个府级节点中 14 个为 Hartwell 补全面（另 1 个仅点）。1080 年北宋各路、1200 年南宋/金各路的 CHGIS 府州余域覆盖率明显提高；无 CHGIS 府治点的辽/金边地路（如上京路、东京路等）仍不补。
 - 与传统 CHGIS 数量/去重审计不冲突：年度 CHGIS `prefPolys`、`prefSeats` 与 `prefBounds` 口径未变，Hartwell 只是运行时附加层。
-- 离线 `tools/validate_hartwell_fills.py`：855 个去重要素全部带 `hartwell:1`、`hy`、`hsrc:'Hartwell GIS v5'`、`b<=e`、环闭合、几何有效；742/760/1080/1200/1391 年锚点全部落在对应阶段高级政区内；按浏览器同样的高级政区裁剪规则，抽样年同区 `fill∩CHGIS` 最大约 0.0009 平方度、`fill∩fill` 最大约 0.000006 平方度（均为舍入微缝级，低于 0.005 容差）。
+- 离线 `tools/validate_hartwell_fills.py`：854 个去重要素全部带 `hartwell:1`、`hy`、`hsrc:'Hartwell GIS v5'`、`b<=e`、环闭合、几何有效；742/760/1080/1200/1391 年锚点全部落在对应阶段高级政区内；按浏览器同样的高级政区裁剪规则，抽样年同区 `fill∩CHGIS` 最大约 0.0009 平方度、`fill∩fill` 最大约 0.000006 平方度（均为舍入微缝级，低于 0.005 容差）。
 - 浏览器 `tools/hartwell_fill_smoke.js`（24 项）与既有 10 个烟雾测试（annual 18、culture 40、hierarchy 79、label 22、interaction 22、style 61、geo 33、neighbor 73、quality 37、all_years 5）全部通过；`validate_admin_data.py`、`validate_map_quality.py` 及 `node --check` 继续通过；`audit_chgis_years.js` 输出与 `CHGIS_YEAR_AUDIT.md` 哈希一致。
 
 ### 24.4 证据边界

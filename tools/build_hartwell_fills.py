@@ -44,6 +44,10 @@ from shapely.prepared import prep
 from shapely.validation import make_valid
 
 MIN_PIECE_AREA = 1e-5
+# Output cleanup: clipped Hartwell fragments can leave sub-pixel slivers or
+# pin-holes along erased CHGIS polygons.  They are not meaningful geography.
+MIN_OUTPUT_PART = 1e-3  # square degrees, roughly 12 km^2
+MIN_OUTPUT_HOLE = 1e-3
 DIGITS = 3
 HARTWELL_DIR = os.path.join(ROOT, '.build', 'external')
 
@@ -179,7 +183,7 @@ def clean_ring(coords, digits=DIGITS):
     return out
 
 
-def geometry_to_g(geom, digits=DIGITS):
+def geometry_to_g(geom, digits=DIGITS, min_part=MIN_OUTPUT_PART, min_hole=MIN_OUTPUT_HOLE):
     if geom is None or geom.is_empty:
         return None
     if not geom.is_valid:
@@ -197,15 +201,22 @@ def geometry_to_g(geom, digits=DIGITS):
     parts = [geom] if geom.geom_type == 'Polygon' else [p for p in getattr(geom, 'geoms', []) if p.geom_type == 'Polygon']
     polys = []
     for p in parts:
-        rings = []
-        for ring in [p.exterior] + list(p.interiors):
-            r = clean_ring(ring.coords, digits)
-            if r is not None:
-                rings.append(r)
-        if not rings:
+        if p.area < min_part:
             continue
+        r = clean_ring(p.exterior.coords, digits)
+        if r is None:
+            continue
+        rings = [r]
+        for hole in p.interiors:
+            # A pin-hole carved by a simplified CHGIS polygon is not a real
+            # enclave/lake; drop holes below the output threshold.
+            if Polygon(hole).area < min_hole:
+                continue
+            hr = clean_ring(hole.coords, digits)
+            if hr is not None:
+                rings.append(hr)
         try:
-            if Polygon(rings[0], rings[1:]).area < MIN_PIECE_AREA:
+            if Polygon(rings[0], rings[1:]).area < min_part:
                 continue
         except Exception:
             continue
