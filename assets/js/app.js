@@ -15,7 +15,6 @@
   DATA.countyMeta = DATA.countyMeta || {};
   DATA.annualIndex = DATA.annualIndex || null;
   DATA.annualChunks = DATA.annualChunks || {};
-  DATA.prefFills = DATA.prefFills || {};
   DATA.annualSlices = DATA.annualSlices || null;
   DATA.parcels1911 = DATA.parcels1911 || null;
   const $ = function (sel, root) { return (root || document).querySelector(sel); };
@@ -622,7 +621,6 @@
   // the time series in those years.  ROC years 1912-1948 have no CHGIS county
   // time series, so they keep the 1911 slice explicitly as a baseline.
   const ANNUAL_FIRST = -221, ANNUAL_LAST = 1911, MODERN_FIRST = 1949;
-  const PREF_FILLS_PATH = 'data/pref-fills/';
   function countyModeForYear(y) {
     if (y >= MODERN_FIRST) return { type: 'modern', key: 'modern' };
     if (y < ANNUAL_FIRST) return null;
@@ -720,8 +718,7 @@
   function dedupePrefPolys(list) {
     const order = list.map(function (p, i) { return { p: p, i: i }; });
     order.sort(function (a, b) {
-      return (a.p.synthetic ? 1 : 0) - (b.p.synthetic ? 1 : 0) ||
-        prefTypeRank(a.p.k) - prefTypeRank(b.p.k) ||
+      return prefTypeRank(a.p.k) - prefTypeRank(b.p.k) ||
         ((b.p.e - b.p.b) - (a.p.e - a.p.b)) ||
         (b.p.b - a.p.b) || (a.i - b.i);
     });
@@ -740,50 +737,6 @@
     }
     if (!drop.size) return list;
     return list.filter(function (p, i) { return !drop.has(i); });
-  }
-  // Synthetic residual patches (fill data `patch:1`) belong to the sourced
-  // CHGIS polygon of the same name/anchor.  Merge their polygon parts into a
-  // per-year clone and mark _gapPatched, so the fill is complete and the join
-  // seam is not stroked as an extra administrative boundary.  The sourced
-  // feature object is never mutated (it is shared by many years).
-  function prefPatchKey(f) {
-    const a = featureAnchorOf(f);
-    if (!a) return '';
-    return (f.n || '') + '|' + a[0].toFixed(4) + '|' + a[1].toFixed(4);
-  }
-  function applyPrefPatches(polys, patches) {
-    if (!polys || !patches || !patches.length) return polys;
-    const groups = Object.create(null);
-    for (let i = 0; i < patches.length; i++) {
-      const p = patches[i];
-      const k = prefPatchKey(p);
-      if (k) (groups[k] = groups[k] || []).push(p);
-    }
-    for (let i = 0; i < polys.length; i++) {
-      const f = polys[i];
-      if (!f || f.synthetic || !f.g) continue;
-      const k = prefPatchKey(f);
-      const list = groups[k];
-      if (!list || !list.length) continue;
-      const parts = [];
-      if (f.g.t === 'Polygon') parts.push(f.g.c);
-      else if (f.g.t === 'MultiPolygon') parts.push.apply(parts, f.g.c);
-      for (let j = 0; j < list.length; j++) {
-        const pg = list[j].g;
-        if (!pg) continue;
-        if (pg.t === 'Polygon') parts.push(pg.c);
-        else if (pg.t === 'MultiPolygon') parts.push.apply(parts, pg.c);
-      }
-      if (!parts.length) continue;
-      const merged = Object.assign({}, f);
-      merged.g = parts.length === 1 ? { t: 'Polygon', c: parts[0] } : { t: 'MultiPolygon', c: parts };
-      merged._prepared = false;
-      merged._gapPatched = true;
-      merged._syntheticPatch = true;
-      prepareFeature(merged);
-      polys[i] = merged;
-    }
-    return polys;
   }
   function prefCoveredBySameName(point, polys, byName) {
     const group = byName[point.n];
@@ -808,21 +761,9 @@
     if (!A) return null;
     const counties = dedupeAnnualSeats(annualSeatsFor(A, lookup));
     counties.forEach(prepareFeature);
-    // Schematic fills are a separate layer (data/pref-fills/<bucket>.js):
-    // full cells for prefecture seats that have no CHGIS polygon, and small
-    // patches that are merged into an existing CHGIS polygon.  Full fill
-    // features are marked synthetic:1; patch features are marked patch:1 and
-    // never become a second prefecture.
-    const bucket = annualBucketForYear(lookup);
-    const fills = (bucket && DATA.prefFills && DATA.prefFills[bucket.id]) || [];
-    const activeFills = fills.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
-    const fillPolys = activeFills.filter(function (p) { return !p.patch; });
-    const fillPatches = activeFills.filter(function (p) { return !!p.patch; });
-    const realSourcePolys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
-    const sourcePolys = realSourcePolys.concat(fillPolys);
-    const polys = applyPrefPatches(dedupePrefPolys(sourcePolys).map(function (p) {
-      return prepareFeature(p);
-    }), fillPatches);
+    const sourcePolys = A.prefPolys.filter(function (p) { return p.b <= lookup && p.e >= lookup; });
+    const polys = dedupePrefPolys(sourcePolys);
+    polys.forEach(prepareFeature);
     const byName = Object.create(null);
     for (let i = 0; i < polys.length; i++) {
       const n = polys[i].n;
@@ -851,9 +792,6 @@
         }
         let best = null;
         for (let pi = 0; pi < polys.length; pi++) {
-          // Schematic completion cells are display geometry, not evidence for
-          // a county's official/prefecture parent.  Only CHGIS polygons here.
-          if (polys[pi].synthetic) continue;
           const p = polys[pi], bl = p._bl;
           if (!c.xy) continue;
           if (bl && (c.xy[0] < bl[0] || c.xy[0] > bl[2] || c.xy[1] < bl[1] || c.xy[1] > bl[3])) continue;
@@ -872,7 +810,7 @@
       prefHit: (prefCells && prefCells.length) ? prefCells : polys,
       exact: lookup === year, baseline: lookup !== year,
       meta: {
-        counties: counties.length, prefs: prefs.length, prefBounds: realSourcePolys.length,
+        counties: counties.length, prefs: prefs.length, prefBounds: sourcePolys.length,
         bounds: bounds.length, prefCells: prefCells ? prefCells.length : 0,
         fallbackCells: fallbackCells.length,
         lookupYear: lookup, exact: lookup === year,
@@ -1095,11 +1033,6 @@
       (prefByBase[b] = prefByBase[b] || []).push(n);
     });
     const prefPolys = prefNodes.filter(function (n) { return !n.point; }).sort(byAreaAsc);
-    // Only sourced CHGIS polygons may adopt a county seat that has no official
-    // parent.  A schematic fill is a display completion, not evidence that a
-    // particular county belonged to that prefecture, so it is excluded from
-    // the geometric parent fallback below.
-    const sourcedPrefPolys = prefPolys.filter(function (n) { return !(n.feature && n.feature.synthetic); });
     // v1.20: 1911 parcel -> parent links are precomputed from the intersection
     // area at build time.  The official CHGIS `p` field and the polygon layer
     // disagree for 23 parcels (e.g. the 崖州 parcel is attributed to 琼州府);
@@ -1145,7 +1078,7 @@
           }
         }
       }
-      if (!parent) parent = pickContaining(sourcedPrefPolys, node.anchor);
+      if (!parent) parent = pickContaining(prefPolys, node.anchor);
       if (!parent) parent = pickContaining(regionNodes, node.anchor);
       if (!parent) parent = pickContaining(drivable, node.anchor);
       if (!parent) return;
@@ -3820,9 +3753,8 @@
     } else if (hit.kind === 'pref') {
       const f = hit.feature;
       const jimi = jimiLevelForCell(f);
-      const boundaryNote = f.synthetic ? '府州地块 · 示意补全' : (f._syntheticPatch ? '府州地块 · 含示意补片' : '府州地块');
       html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '府州') + '</i>' +
-        (jimi ? '<span>羁縻 · ' + escapeHtml(f.k || '土司') + '</span>' : '<span>' + boundaryNote + '</span>');
+        (jimi ? '<span>羁縻 · ' + escapeHtml(f.k || '土司') + '</span>' : '<span>府州地块</span>');
     } else if (hit.kind === 'parcel') {
       const f = hit.feature;
       html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级') + '</i><span>县级地块</span>';
@@ -4004,21 +3936,14 @@
       const top = findRegionForPoint(state.phase, f.xy || f._anchor);
       const yearText = meta.baseline ? '1911 年（民国暂用）' : (formatYear(meta.lookupYear || state.countyKey) + ' 年');
       const seats = countCountySeatsIn(f);
-      const isSynthetic = !!f.synthetic;
-      const hasPatch = !!f._syntheticPatch;
-      const sourceNote = isSynthetic
-        ? '该府州在当前年份的 CHGIS 源数据中没有多边形；图面按同年府治点作最近治所（Voronoi）示意补全，并非真实历史边界。'
-        : (hasPatch
-          ? '主体为 CHGIS V6 真实多边形；源数据未覆盖的府内余隙按同年府治点作了示意补片。'
-          : '该府州地块使用 CHGIS V6 的真实历史多边形，不是由县治点生成的算法区块。');
-      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">' + (isSynthetic ? '府州地块 · 示意补全' : (hasPatch ? '府州地块 · 含示意补片' : '府州地块')) + '</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">府州地块</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
         '<div class="pc-crumbs">' + crumbsHTML([{ text: top ? top.n : '府州', cls: 'crumb-top' }, f.p ? { text: f.p } : null, { text: f.n, cls: 'crumb-now' }]) + '</div>' +
         '<div class="pc-grid">' +
           '<div class="pc-cell"><b>类型</b><span>' + escapeHtml(f.k || '府州') + '</span></div>' +
           '<div class="pc-cell"><b>境内县治点</b><span>' + seats + ' 处（按点位套合）</span></div>' +
           '<div class="pc-cell"><b>数据年份</b><span>CHGIS V6 · ' + escapeHtml(yearText) + '</span></div>' +
         '</div>' +
-        '<p class="pc-note">' + sourceNote + '</p>';
+        '<p class="pc-note">该府州地块使用 CHGIS V6 的真实历史多边形，不是由县治点生成的算法区块；无多边形数据的府州留白。</p>';
     } else if (hit.kind === 'parcel') {
       const f = hit.feature;
       const meta = state.countyMeta || {};
@@ -4141,13 +4066,6 @@
         const loads = [];
         if (bucket && !(DATA.annualChunks && DATA.annualChunks[bucket.id])) {
           loads.push(loadScriptOnce(DATA.annualIndex.path + bucket.id + '.js', function () { return !!(DATA.annualChunks && DATA.annualChunks[bucket.id]); }));
-        }
-        // Schematic completion cells for missing CHGIS prefecture polygons.
-        // They are a separate layer so rebuilding the sourced annual chunks
-        // never drops the completion, and they carry synthetic:1/patch:1 so
-        // the UI can distinguish them from sourced boundaries.
-        if (bucket && !(DATA.prefFills && DATA.prefFills[bucket.id]) && PREF_FILLS_PATH) {
-          loads.push(loadScriptOnce(PREF_FILLS_PATH + bucket.id + '.js', function () { return !!(DATA.prefFills && DATA.prefFills[bucket.id]); }));
         }
         if ((annualLookup === 1820 || annualLookup === 1911) && !DATA.annualSlices) {
           loads.push(loadScriptOnce(DATA.annualIndex.slicesFile, function () { return !!DATA.annualSlices; }));

@@ -32,7 +32,6 @@
 │  ├─ County_Level/*.geojson、Provinces/*.geojson   （tsycstang/china_geojson）
 │  └─ twCounty2010.geo.json                         （LuLuSaBee/TW-County-GeoJson）
 ├─ out/                           custom_polities.json（由 build_custom_polities.py 生成）
-├─ pref-fill/                     input.json、report.json（府州示意补全的构建输入与统计）
 ├─ jsm/                           江山时序构建产物 js__atlas_boot.js、js__atlas_snapshots.js、js__map_data.js
 └─ pylib/                         Python 依赖：shapely、pyshp
 ```
@@ -74,15 +73,11 @@ node tools/export_culture_inputs.js .
 py tools/build_gapfix.py .
 py tools/build_region_gap_labels.py .
 py tools/build_culture.py .
-node tools/export_pref_fill_inputs.js .
-py tools/build_pref_fills.py .
 ```
 
 `build_gapfix.py`、`build_region_gap_labels.py` 与 `build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它们只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。顺序必须是先 `build_gapfix.py` 再 `build_culture.py`：已归属到中国境内政权的空洞补片也要并入文化圈几何。`build_region_gap_labels.py` 只输出缺环的政权名锚点，不修改几何，可在 gapfix 后随时重建；重建后运行 `py tools/validate_region_gaps.py .`。
 
-`export_pref_fill_inputs.js` 与 `build_pref_fills.py` 只读取已经生成的 `data/polities/*.js` 与 `data/counties/annual/`，产物是独立的 `data/pref-fills/<bucket>.js`；修改政权阶段、府治点或真实府州面后要重新运行。重建后运行 `node tools/cdp_run.js . tools/pref_fill_smoke.js .build/pref-fill-smoke.png 9000 1440,900`。
-
-> **Voronoi 使用边界（v1.24）**：旧版 `build_counties.py` 的县级 Voronoi 逻辑已删除，`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）也已废弃；不得用泰森多边形补县界或道/路/省界。唯一例外是 v1.24 由 `build_pref_fills.py` 为**府州层** CHGIS 缺环生成的示意补全：它写入独立文件并带 `synthetic:1`/`patch:1`，不改写 CHGIS 源几何，不用于县治上级推断，界面必须显示“示意补全 / 含示意补片”。`build_counties.py` 本身仍只输出逐年 CHGIS 县治点、府州真实多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
+> **不要再用泰森多边形补县界或府州界。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除；`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）也一并废弃。`build_counties.py` 现在输出：逐年 CHGIS 县治点、府州多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
 
 ## 各脚本说明
 
@@ -93,8 +88,6 @@ py tools/build_pref_fills.py .
 | `validate_preqin.py` | `data/polities/xizhou.js`、`chunqiu.js`、`zhanguo.js` | 离线复核 23 个先秦阶段、都邑与所属政权的位置关系（容差 0.05°）及关键年份都城年代断言；失败非零退出 |
 | `build_polities.js` | `custom_polities.json`、`.build/jsm/*` | `data/polities/*.js`（22 个时期的分阶段政权、并立政权、周边、道/路/省轮廓） |
 | `export_culture_inputs.js` | `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js` | `.build/culture-input/`（分期政权/区域几何、陆地、台港澳现行轮廓） |
-| `export_pref_fill_inputs.js` | `data/polities/*.js`、`data/counties/annual-index.js`、`data/counties/annual/*.js` | `.build/pref-fill/input.json`（分期高级政区面、各年桶的府治点/府州面与桶范围） |
-| `build_pref_fills.py` | `.build/pref-fill/input.json` | `data/pref-fills/<bucket>.js`：按同年府治点在道/路/省面内作最近治所补全；完整单元 `synthetic:1`、余隙 `patch:1`；不改写源几何 |
 | `build_gapfix.py` | `.build/culture-input/`（分期政权几何、陆地） | `data/gapfix/<period>.js`：修补全部源数据空洞（仅限盛清上限内）；按相邻关系择优归属中国境内成员（份额≥50%）或邻国；220 年川西、230 年北疆、1420 年哈密等空洞均补为连续领土 |
 | `build_region_gap_labels.py` | `.build/culture-input/`（分期政权几何、高级政区几何、陆地） | `data/regiongaps/<period>.js`：对缺失高级政区多边形的政权缺口碎片（≥0.5 平方度，且未被其他最高级政权覆盖）只写政权名标注锚点；不生成多边形或边界 |
 | `build_culture.py` | `.build/culture-input/` 与 `data/gapfix/<period>.js` | `data/culture/<period>.js`（逐分期并合中国境内政权的完整领土与已补空洞、裁到陆地的文化圈几何与成员） |
@@ -113,7 +106,6 @@ py tools/build_pref_fills.py .
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
 | `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、高级政区缺环的政权名标注与父级命中回退 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
-| `pref_fill_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData`、`state.phase` | 校验 v1.24 府州示意补全：760 山南西道/河南道与 742 河南道府州层完整、示意单元可命中、余隙 `patch:1` 并入真实要素并标记 `_gapPatched`、无真实父府的县治不被示意面认领 |
 | `audit_chgis_years.js` | `.build/raw/` CHGIS 原始 GeoJSON、`data/counties/annual/`（Node 离线） | 对 -221—1911 共 2,132 个历年做计数与记录级对照，统计县治/府州/府治点的缺失、源内重复与展示层去重结果；写入 `docs/CHGIS_YEAR_AUDIT.md` |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
 | `sync_github.py` | 本地工作树 + `gh auth` 登录态 | 通过 GitHub Git Data API 把新增/修改提交到 `main`；`--dry-run` 预览，`--delete PATH` 显式删除；不依赖本机 git |
@@ -135,17 +127,6 @@ py tools/build_pref_fills.py .
 - 浏览器在 `app.js` 中按当前年份取对应桶并过滤 `b <= y <= e`；父级取 `pp` 中第一个当年有效的府州（旧数据无 `pp` 时回退到逐点点面判断）。前 221—1911 使用逐年时间序列；1820/1911 用官方切片；1912—1948 暂用 1911 切片并标注基准；1949 年后改用 `modern.js`。当前 `year.max=1911`，因此 1912 年后的分支和数据文件虽保留但不会在页面加载；年份输入框与搜索框对超出范围的年份会提示范围错误，程序接口 `setYear` 与测试则将超界值夹到 1911。
 - **展示层重复去重（v1.23）**：`dedupeAnnualSeats()` 只合并同名同型同坐标的精确重复县治点；`dedupePrefSeats()` 对同名、同型、间距 <0.5° 的府治点按“官方 1820/1911 切片点优先”去重；`dedupePrefPolys()` 对同名、近址、年份重叠的府州面按直隶州厅 > 府 > 州厅军路等秩次、较长时段、较晚起始年保留。去重只改变展示，不改写 `seats`/`prefSeats`/`prefPolys` 源数组；`countyMeta.prefBounds` 仍记录当期源府州面数。县治近址但坐标不同的源内冲突不在程序层擅自裁决，保留并在审计报告中逐类列出。
 - **CHGIS 逐年审计（v1.23）**：`node tools/audit_chgis_years.js . docs/CHGIS_YEAR_AUDIT.md` 读 `.build/raw/` 原始 GeoJSON 与年度分桶，逐年比较数量与“名称+类型+坐标（容差 0.002°）”，并统计/解释展示层去重。当前结果：非 1820/1911 的 2,130 年县治、府州面、府治点覆盖缺失 0；1820/1911 官方切片 1,859/2,154 条逐条对应官方 shapefile，去重后展示 1,858/2,153；县治近址重复 6,090 个“年×重复对”、涉及 38 个名称，保留待考；府治点、府州面分别去除 6,313、390 个“年×要素”重复实例。审计不证明逐段边界已获史料确证。
-
-### 府州示意补全层（v1.24，独立于 CHGIS 源数据）
-
-`data/pref-fills/b0.js`–`b21.js` 把 `window.AtlasData.prefFills[bucketId]` 设为该桶覆盖的补全要素数组；跨桶要素同样复制进每个覆盖桶。每个要素字段：
-
-- `n`、`k`、`b`/`e`、`xy`、`g`：名称、类型、有效年段、锚点与 `Polygon/MultiPolygon` 几何，用法与真实府州面相同。
-- `synthetic:1`：完整示意单元（该年没有同名 CHGIS 府州面）。浏览器把它当普通府州节点绘制、标注、命中，资料卡注明“示意补全”。
-- `patch:1`：余隙补片（该年已有同名 CHGIS 府州面）。浏览器把它与同名、同锚点的真实府州面按年合并，标记 `_gapPatched`，接缝不描边；补片自身不成为独立府州节点。
-- 构建输入/输出：`.build/pref-fill/input.json`（阶段高级政区面、年桶府治点/府州面）；当前全量 21,795 个要素（9,029 个完整单元 + 12,766 个余隙补片；构建期按相同几何合并相邻年段前为 85,459 个），198 个有效分期，22 个桶复制后 26,002 条、约 35 MB。**所有 `pref-fills` 均不是 CHGIS 真实历史边界，不用于县治上级推断，也不改写 `annualChunks` 或 `polities`。**
-
-
 
 `data/counties/parcels-1911.js` 的 `window.AtlasData.parcels1911` 包含：
 
