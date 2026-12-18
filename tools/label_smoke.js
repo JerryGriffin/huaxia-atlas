@@ -27,7 +27,7 @@
   function captureLabels() {
     const recs = [];
     proc.fillText = function (text, x, y) {
-      if (this.canvas && this.canvas.id === 'mapCanvas') {
+      if (this.canvas) {
         const m = this.measureText(String(text));
         const fm = /([0-9.]+)px/.exec(this.font || '');
         recs.push({ t: String(text), x: x, y: y, w: m.width, size: fm ? Number(fm[1]) : 10 });

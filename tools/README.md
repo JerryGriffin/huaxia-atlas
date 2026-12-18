@@ -112,6 +112,7 @@ py tools/validate_hartwell_fills.py .
 | `hierarchy_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.drillPath` | 校验默认层级：统一王朝（秦/东汉/西晋/元/明/清）首屏为高级政区，并立政权（唐、北宋等）首屏为政权；检查点击展开省→府→县、返回与「天下」、切换年份重算默认层级；v1.22 起另查 742 年唐「道只列州郡、州郡只列县级」，无府州归属的县治不得越级 |
 | `interaction_smoke.js` | 浏览器中的 `window.__atlas`、年份/搜索输入、指针与键盘事件 | 校验输入年份提交、Esc/pointercancel/lostpointercapture、换年后的悬浮清理、双击缩放回滚、海面屏蔽命中、Ctrl+F 不被劫持、数据载入失败回滚到上一个成功年份 |
 | `label_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D `fillText` 记录 | 校验逐层同层级：742 年关内道只列府级、博陵郡只列县级；可见府/县点全部获得标签、标签框不越界不重叠；校验 742 年渤海视图下突厥与渤海标签位于各自可见可点区域 |
+| `algorithm_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D 像素读数 | 校验 v1.27 渲染分层缓存（`state._renderStats`）：同状态重绘命中缓存且不重跑标注布局、合成结果与完整重绘逐像素一致、悬浮高亮不失效缓存，换年/缩放/图层开关/逐层展开正确失效；包围盒加速后的 `hitTest` 仍命中 742 年唐并排除太平洋水域 |
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
 | `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、高级政区缺环的政权名标注与父级命中回退 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
@@ -206,7 +207,7 @@ node tools/cdp_run.js . .build/your_probe.js .build/out.png 6000 1440,900
 
 - 参数依次为：项目根目录、要执行的表达式文件、截图路径（可留空字符串）、等待毫秒数、视口尺寸。
 - 需要本机安装 Chrome（默认路径 `C:/Program Files/Google/Chrome/Application/chrome.exe`，可自行修改脚本第一处路径）。
-- 页面暴露了只读调试入口 `window.__atlas`（`state`、`setYear`、`hitTest`、`zoomAt` 等），仅用于自动化测试，不影响正常交互。
+- 页面暴露了只读调试入口 `window.__atlas`（`state`、`setYear`、`hitTest`、`zoomAt` 等），仅用于自动化测试，不影响正常交互。`__atlas.draw()` 强制完整重绘（便于 Canvas 探针抓取底图/标注绘制顺序），`__atlas.drawCached()` 走正常的分层缓存路径；最近一次渲染是否命中缓存与耗时见 `state._renderStats`。
 - 在某些 Windows 沙箱环境中 Chrome 会因命名管道/进程启动限制而无法启动；这种情况下需要在允许启动浏览器的桌面会话中验收。数据校验脚本和 `node --check` 可以与浏览器测试分开执行。
 
 项目自带一个逐年数据烟雾测试，可在真实 Chrome 中复核点层/线层、关键年份与现状图层：
@@ -220,6 +221,7 @@ node tools/cdp_run.js . tools/neighbor_smoke.js .build/neighbor-smoke.png 8000 1
 node tools/cdp_run.js . tools/hierarchy_smoke.js .build/hierarchy-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/interaction_smoke.js .build/interaction-smoke.png 8000 1440,900
 node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/algorithm_smoke.js .build/algorithm-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/hartwell_fill_smoke.js .build/hartwell-fill-smoke.png 9000 1440,900
 node tools/validate_neighbor_scope.js .

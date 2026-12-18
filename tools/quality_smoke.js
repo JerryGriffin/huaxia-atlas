@@ -69,7 +69,7 @@
   function captureLabels() {
     const recs = [];
     proc.fillText = function (text, x, y) {
-      if (this.canvas && this.canvas.id === 'mapCanvas') recs.push(String(text));
+      if (this.canvas) recs.push(String(text));
       return origFill.apply(this, arguments);
     };
     try { A.draw(); } finally { proc.fillText = origFill; }
@@ -180,7 +180,7 @@
   const strokeSeq = [];
   const origStroke = proc.stroke;
   proc.stroke = function () {
-    if (this.canvas && this.canvas.id === 'mapCanvas') strokeSeq.push({ w: this.lineWidth, dash: this.getLineDash().length });
+    if (this.canvas) strokeSeq.push({ w: this.lineWidth, dash: this.getLineDash().length });
     return origStroke.apply(this, arguments);
   };
   try { A.draw(); } finally { proc.stroke = origStroke; }
@@ -224,43 +224,48 @@
   const fallbackLabels = captureLabels();
   check(fallbackLabels.indexOf('未分县') !== -1, 'the opened no-county prefecture is explicitly labelled 未分县');
 
-  /* 7. v1.21: hierarchy clipping and gapfix seam masking.
+  /* 7. v1.21/v1.26: hierarchy clipping and gapfix seam masking.
    *    - Gap-fix patches are appended parts, so their outline is not a real
    *      administrative border; the target is marked and stroked only along
    *      its outer envelope.
-   *    - A child 道 is clipped to the Tang polygon.  A click on the sliver that
-   *      used to be 河北道's spill-over now lands on the neighbour actually
-   *      painted there.
-   *    - The source has no 道 polygon for a Tang frontier lobe; that lobe is
-   *      still Tang territory, so hit testing falls back to the painted Tang
-   *      parent instead of returning "nothing". */
+   *    - High-level regions are now a complete partition of every parent
+   *      polity (v1.26): the old parent-colour frontier lobes are filled by
+   *      the adjacent sourced 道, so the 742 Tang frontier at (119,41.8) is
+   *      河北道 rather than a source-gap fallback.
+   *    - A child 道 is clipped to the Tang polygon; a click on the old
+   *      河北道 spill-over still lands on the neighbour actually painted there. */
   await A.setYear(742); await sleep(700);
   const tang742 = A.state.hierarchy.roots.filter(function (n) { return n.n === '唐'; })[0];
   check(!!tang742, '742 hierarchy again has the Tang root');
   check(A.state.phase.po.some(function (f) { return f._gapPatched; }),
     '742 gapfix-patched polities are marked for seam-free stroking');
   A.expandNode(tang742); await sleep(400);
+  const tangRegions = A.state.phase.rg || [];
+  check(tangRegions.length === 13 &&
+    tangRegions.every(function (f) { return f._polysLon && f._polysLon.length; }),
+    '742 Tang exposes 13 complete region polygons');
+  check((A.state.phase._rgapLabels || []).length === 0,
+    '742 no longer ships source-gap parent labels after region completion');
   setViewAt(117.0, 39.0, 2.2); await sleep(250);
   const gapLabels = captureLabels();
-  check(gapLabels.indexOf('唐') !== -1,
-    'unassigned Tang frontier pockets carry the painted parent name');
-  check(Array.isArray(A.state.phase._rgapLabels) && A.state.phase._rgapLabels.length > 0,
-    '742 ships source-gap label anchors for the Tang frontier');
-  const ungap = (function () {
+  check(gapLabels.indexOf('唐') === -1,
+    'the painted-parent source-gap label is gone from the Tang frontier');
+  const frontierHit = (function () {
     const p = A.screenOfLonLat(119.0, 41.8);
     return A.hitTest(p[0], p[1]);
   })();
-  check(!!ungap && ungap.kind === 'polity' && ungap.feature && ungap.feature.n === '唐' && ungap.gap === true,
-    'unassigned Tang frontier resolves to the painted Tang parent and is flagged as a source gap');
+  check(!!frontierHit && frontierHit.kind === 'region' && frontierHit.feature &&
+    frontierHit.feature.n === '河北道' && frontierHit.gap !== true,
+    'the former Tang frontier gap is now the sourced 河北道 region');
   const spill = (function () {
     const p = A.screenOfLonLat(116.8, 40.63);
     return A.hitTest(p[0], p[1]);
   })();
   check(!!spill && spill.feature && spill.feature.n === '突厥',
     'clipped child slivers no longer remain clickable as the child 道');
-  check(!(A.state.phase.rg || []).some(function (f) {
+  check(!tangRegions.some(function (f) {
     return f.n === '河北道' && !f._polysLon;
-  }), 'region polygons still expose their source geometry for labels');
+  }), 'region polygons still expose their geometry for labels');
 
   return { ok: true, checks: checks, closureBridges: bridges.length, fiefVertices: fiefCounts };
 })()

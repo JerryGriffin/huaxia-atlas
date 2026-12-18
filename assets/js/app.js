@@ -357,18 +357,33 @@
       else if (g.t === 'MultiPolygon') polys = g.c;
     }
     const P = [];
+    // Per-polygon and per-ring bounds (lon/lat and projected).  A coastline
+    // polity or a 1911 parcel is often a MultiPolygon with dozens of island /
+    // enclave rings; hit tests, hierarchy containment and label placement can
+    // reject whole parts in O(1) before the O(vertices) ray-cast instead of
+    // re-scanning every ring for every candidate point.
+    const pbl = [], pbp = [], rbl = [], rbp = [];
     let bl = [Infinity, Infinity, -Infinity, -Infinity];
     let bp = [Infinity, Infinity, -Infinity, -Infinity];
     let areaLon = 0, maxSeg = 0;
     for (let pi = 0; pi < polys.length; pi++) {
       const poly = polys[pi], pp = [];
+      const polyBl = [Infinity, Infinity, -Infinity, -Infinity];
+      const polyBp = [Infinity, Infinity, -Infinity, -Infinity];
+      const ringBl = [], ringBp = [];
       for (let ri = 0; ri < poly.length; ri++) {
         const ring = poly[ri], rr = [];
+        const rL = [Infinity, Infinity, -Infinity, -Infinity];
+        const rP = [Infinity, Infinity, -Infinity, -Infinity];
         for (let k = 0; k < ring.length; k++) {
           const pt = ring[k], lon = pt[0], lat = pt[1];
+          if (lon < rL[0]) rL[0] = lon; if (lon > rL[2]) rL[2] = lon; if (lat < rL[1]) rL[1] = lat; if (lat > rL[3]) rL[3] = lat;
           if (lon < bl[0]) bl[0] = lon; if (lon > bl[2]) bl[2] = lon; if (lat < bl[1]) bl[1] = lat; if (lat > bl[3]) bl[3] = lat;
+          if (lon < polyBl[0]) polyBl[0] = lon; if (lon > polyBl[2]) polyBl[2] = lon; if (lat < polyBl[1]) polyBl[1] = lat; if (lat > polyBl[3]) polyBl[3] = lat;
           const q = project(lon, lat);
+          if (q[0] < rP[0]) rP[0] = q[0]; if (q[0] > rP[2]) rP[2] = q[0]; if (q[1] < rP[1]) rP[1] = q[1]; if (q[1] > rP[3]) rP[3] = q[1];
           if (q[0] < bp[0]) bp[0] = q[0]; if (q[0] > bp[2]) bp[2] = q[0]; if (q[1] < bp[1]) bp[1] = q[1]; if (q[1] > bp[3]) bp[3] = q[1];
+          if (q[0] < polyBp[0]) polyBp[0] = q[0]; if (q[0] > polyBp[2]) polyBp[2] = q[0]; if (q[1] < polyBp[1]) polyBp[1] = q[1]; if (q[1] > polyBp[3]) polyBp[3] = q[1];
           if (k > 0) {
             const dx = ring[k][0] - ring[k - 1][0], dy = ring[k][1] - ring[k - 1][1];
             const seg = Math.hypot(dx, dy);
@@ -378,13 +393,17 @@
         }
         if (ri === 0) areaLon += polygonArea(ring);
         pp.push(rr);
+        ringBl.push(rL); ringBp.push(rP);
       }
       P.push(pp);
+      pbl.push(polyBl); pbp.push(polyBp);
+      rbl.push(ringBl); rbp.push(ringBp);
     }
-    return { polys: polys, P: P, bl: bl, bp: bp, area: areaLon, maxSeg: maxSeg };
+    return { polys: polys, P: P, bl: bl, bp: bp, pbl: pbl, pbp: pbp, rbl: rbl, rbp: rbp, area: areaLon, maxSeg: maxSeg };
   }
   function adoptFeatureGeometry(f, d) {
     f._polysLon = d.polys; f._polysP = d.P; f._bl = d.bl; f._bp = d.bp;
+    f._pbl = d.pbl; f._pbp = d.pbp; f._rbl = d.rbl; f._rbp = d.rbp;
     f._area = d.area; f._maxSeg = d.maxSeg;
   }
   function prepareFeature(f) {
@@ -565,6 +584,34 @@
     cd._prepared = true;
     return cd;
   }
+  // Natural Earth land has hundreds of coast/island rings.  A coarse grid over
+  // projected bounds turns the per-cell land-mask test used by label placement
+  // from "scan every ring's bbox" into one cell lookup.
+  function buildLandIndex(land) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < land.length; i++) {
+      const b = land[i].bb;
+      if (b[0] < minX) minX = b[0]; if (b[2] > maxX) maxX = b[2];
+      if (b[1] < minY) minY = b[1]; if (b[3] > maxY) maxY = b[3];
+    }
+    if (!isFinite(minX) || !isFinite(minY)) return null;
+    const spanX = Math.max(1e-9, maxX - minX), spanY = Math.max(1e-9, maxY - minY);
+    const nx = 48, ny = 24, cells = new Array(nx * ny);
+    for (let i = 0; i < land.length; i++) {
+      const L = land[i], b = L.bb;
+      const ix0 = clamp(Math.floor((b[0] - minX) / spanX * nx), 0, nx - 1);
+      const ix1 = clamp(Math.floor((b[2] - minX) / spanX * nx), 0, nx - 1);
+      const iy0 = clamp(Math.floor((b[1] - minY) / spanY * ny), 0, ny - 1);
+      const iy1 = clamp(Math.floor((b[3] - minY) / spanY * ny), 0, ny - 1);
+      for (let iy = iy0; iy <= iy1; iy++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const k = iy * nx + ix;
+          (cells[k] || (cells[k] = [])).push(L);
+        }
+      }
+    }
+    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY, spanX: spanX, spanY: spanY, nx: nx, ny: ny, cells: cells };
+  }
   function prepareGeo() {
     if (state.geoPrepared) return;
     state.geoPrepared = true;
@@ -598,6 +645,7 @@
     if (GEO.divide && GEO.divide.length > 1) {
       gc.divide = GEO.divide.map(function (pt) { return project(pt[0], pt[1]); });
     }
+    gc.landIndex = buildLandIndex(gc.land);
   }
 
   /* ---------------- dynamic loading ---------------- */
@@ -687,19 +735,19 @@
     const rank = function (p) { return /slice/.test(p && p.src || '') ? 0 : 1; };
     const order = list.map(function (p, i) { return { p: p, i: i }; });
     order.sort(function (a, b) { return rank(a.p) - rank(b.p) || a.i - b.i; });
-    const kept = [], drop = new Set();
+    const keptByName = Object.create(null), drop = new Set();
     for (let oi = 0; oi < order.length; oi++) {
       const item = order[oi], p = item.p;
       if (!p || !p.xy) continue;
+      const group = keptByName[p.n] || (keptByName[p.n] = []);
       let duplicate = false;
-      for (let k = 0; k < kept.length; k++) {
-        const q = kept[k];
-        if (p.n !== q.n) continue;
+      for (let k = 0; k < group.length; k++) {
+        const q = group[k];
         if (lonLatDistanceDeg(p.xy, q.xy) > 0.5) continue;
         const pSlice = rank(p) === 0, qSlice = rank(q) === 0;
         if (pSlice || qSlice || (p.k || '') === (q.k || '')) { duplicate = true; break; }
       }
-      if (duplicate) drop.add(item.i); else kept.push(p);
+      if (duplicate) drop.add(item.i); else group.push(p);
     }
     if (!drop.size) return list;
     return list.filter(function (p, i) { return !drop.has(i); });
@@ -726,18 +774,18 @@
         ((b.p.e - b.p.b) - (a.p.e - a.p.b)) ||
         (b.p.b - a.p.b) || (a.i - b.i);
     });
-    const kept = [], drop = new Set();
+    const keptByName = Object.create(null), drop = new Set();
     for (let oi = 0; oi < order.length; oi++) {
       const item = order[oi], p = item.p;
       const pa = p.xy || p._anchor || p.c;
+      const group = keptByName[p.n] || (keptByName[p.n] = []);
       let duplicate = false;
-      for (let k = 0; k < kept.length; k++) {
-        const q = kept[k];
-        if (p.n !== q.n) continue;
+      for (let k = 0; k < group.length; k++) {
+        const q = group[k];
         const qa = q.xy || q._anchor || q.c;
         if (lonLatDistanceDeg(pa, qa) <= 0.5) { duplicate = true; break; }
       }
-      if (duplicate) drop.add(item.i); else kept.push(p);
+      if (duplicate) drop.add(item.i); else group.push(p);
     }
     if (!drop.size) return list;
     return list.filter(function (p, i) { return !drop.has(i); });
@@ -857,20 +905,28 @@
     [0, 0, 0], [1, 2, 4], [-1, -2, -2], [2, 3, 7], [-2, -3, 0], [0, -4, 3],
     [3, 1, 9], [-3, 0, -4], [1, -5, 5], [-1, 4, 2], [4, -1, 1], [-4, -1, -1]
   ];
+  // Parent matching asks for the same handful of prefecture names for every
+  // county/parcel; strip suffixes once per distinct name instead of rebuilding
+  // the regex chain for thousands of nodes on every year switch.
+  const UNIT_BASE_ALIASES = Object.assign(Object.create(null), { '雅安': '雅州', '阿尔泰': '阿尔泰地区' });
+  const unitBaseNameCache = new Map();
   function unitBaseName(name) {
-    let s = String(name == null ? '' : name).replace(/\s+/g, '').replace(/（[^）]*）|\([^)]*\)/g, '');
+    const raw = name == null ? '' : String(name);
+    if (unitBaseNameCache.has(raw)) return unitBaseNameCache.get(raw);
+    let s = raw.replace(/\s+/g, '').replace(/（[^）]*）|\([^)]*\)/g, '');
     let prev;
     do {
       prev = s;
       s = s.replace(/(直隶州|直隶厅|军民府|宣慰司|宣抚司|安抚司|招讨司|长官司|府|州|厅|县|军|监)$/, '');
     } while (s && s !== prev);
-    const out = s || String(name == null ? '' : name).trim();
+    const out = s || raw.trim();
     // 1911 source spelling aliases: the official pref seat layer has 雅州府 and
     // 阿尔泰地区, while two county records still say 雅安府 / 阿尔泰.  Map them
     // to the authoritative parent instead of letting those children fall into
     // an unrelated containing prefecture.
-    const aliases = { '雅安': '雅州', '阿尔泰': '阿尔泰地区' };
-    return aliases[out] || out;
+    const mapped = UNIT_BASE_ALIASES[out] || out;
+    unitBaseNameCache.set(raw, mapped);
+    return mapped;
   }
   function featureHasPolygon(f) { return !!(f && f.g && f._polysP && f._polysP.length); }
   function featureAnchorOf(f) {
@@ -940,15 +996,67 @@
       h.nodes.push(node); h.counts[node.kind] = (h.counts[node.kind] || 0) + 1;
       return node;
     }
+    // Containment queries dominate hierarchy construction: a county without
+    // an official parent used to ray-cast every prefecture polygon.  A small
+    // uniform grid over each candidate list's lon/lat bounding boxes keeps the
+    // per-query candidate set to the few polygons whose bbox actually contains
+    // the anchor, while preserving the original list order / smallest-area tie
+    // rule.  Indices are memoised per list for this hierarchy build only.
+    const containIndexCache = new WeakMap();
+    function buildContainIndex(list) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, count = 0;
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i] && list[i].feature;
+        if (!f || !f._polysLon || !f._polysLon.length || !f._bl) continue;
+        const b = f._bl;
+        if (!isFinite(b[0]) || !isFinite(b[1]) || !isFinite(b[2]) || !isFinite(b[3])) continue;
+        if (b[0] < minX) minX = b[0]; if (b[0] > maxX) maxX = b[0];
+        if (b[2] < minX) minX = b[2]; if (b[2] > maxX) maxX = b[2];
+        if (b[1] < minY) minY = b[1]; if (b[1] > maxY) maxY = b[1];
+        if (b[3] < minY) minY = b[3]; if (b[3] > maxY) maxY = b[3];
+        count++;
+      }
+      if (!count) return null;
+      const spanX = Math.max(1e-6, maxX - minX), spanY = Math.max(1e-6, maxY - minY);
+      const nx = clamp(Math.ceil(Math.sqrt(count) * 2), 4, 48);
+      const ny = clamp(Math.ceil(nx * spanY / spanX), 4, 32);
+      const cells = new Array(nx * ny);
+      for (let i = 0; i < list.length; i++) {
+        const node = list[i], f = node && node.feature;
+        if (!f || !f._polysLon || !f._polysLon.length || !f._bl) continue;
+        const b = f._bl;
+        if (!isFinite(b[0]) || !isFinite(b[1]) || !isFinite(b[2]) || !isFinite(b[3])) continue;
+        const ix0 = clamp(Math.floor((b[0] - minX) / spanX * nx), 0, nx - 1);
+        const ix1 = clamp(Math.floor((b[2] - minX) / spanX * nx), 0, nx - 1);
+        const iy0 = clamp(Math.floor((b[1] - minY) / spanY * ny), 0, ny - 1);
+        const iy1 = clamp(Math.floor((b[3] - minY) / spanY * ny), 0, ny - 1);
+        for (let iy = iy0; iy <= iy1; iy++) {
+          for (let ix = ix0; ix <= ix1; ix++) {
+            const k = iy * nx + ix;
+            (cells[k] || (cells[k] = [])).push(node);
+          }
+        }
+      }
+      return { minX: minX, minY: minY, maxX: maxX, maxY: maxY, spanX: spanX, spanY: spanY, nx: nx, ny: ny, cells: cells };
+    }
     function pickContaining(list, pt) {
       if (!pt) return null;
+      let index = containIndexCache.get(list);
+      if (index === undefined) { index = buildContainIndex(list); containIndexCache.set(list, index); }
+      if (!index) return null;
+      const x = pt[0], y = pt[1];
+      if (x < index.minX || x > index.maxX || y < index.minY || y > index.maxY) return null;
+      const ix = clamp(Math.floor((x - index.minX) / index.spanX * index.nx), 0, index.nx - 1);
+      const iy = clamp(Math.floor((y - index.minY) / index.spanY * index.ny), 0, index.ny - 1);
+      const cell = index.cells[iy * index.nx + ix];
+      if (!cell) return null;
       let best = null, bestArea = Infinity;
-      for (let i = 0; i < list.length; i++) {
-        const f = list[i].feature;
+      for (let i = 0; i < cell.length; i++) {
+        const node = cell[i], f = node.feature;
         if (!f || !f._polysLon || !f._polysLon.length) continue;
         const area = f._area || 0;
         if (area >= bestArea) continue;
-        if (pointInFeature(f, pt)) { best = list[i]; bestArea = area; }
+        if (pointInFeature(f, pt)) { best = node; bestArea = area; }
       }
       return best;
     }
@@ -985,9 +1093,22 @@
         if (Math.hypot(dx, dy) > 4.5) return Infinity;
       }
       let best = Infinity;
+      const pbb = f._pbl, rbb = f._rbl;
       for (let pi = 0; pi < f._polysLon.length; pi++) {
         const poly = f._polysLon[pi];
+        if (pbb && pbb[pi]) {
+          const b = pbb[pi];
+          const dx = pt[0] < b[0] ? b[0] - pt[0] : (pt[0] > b[2] ? pt[0] - b[2] : 0);
+          const dy = pt[1] < b[1] ? b[1] - pt[1] : (pt[1] > b[3] ? pt[1] - b[3] : 0);
+          if (dx * dx + dy * dy > 20.25) continue;
+        }
         for (let ri = 0; ri < poly.length; ri++) {
+          if (rbb && rbb[pi] && rbb[pi][ri]) {
+            const b = rbb[pi][ri];
+            const dx = pt[0] < b[0] ? b[0] - pt[0] : (pt[0] > b[2] ? pt[0] - b[2] : 0);
+            const dy = pt[1] < b[1] ? b[1] - pt[1] : (pt[1] > b[3] ? pt[1] - b[3] : 0);
+            if (dx * dx + dy * dy > 20.25) continue;
+          }
           const d = distanceToRingDeg(poly[ri], pt[0], pt[1]);
           if (d < best) best = d;
         }
@@ -2256,16 +2377,56 @@
     }).map(function (f) { return f.n; });
   }
 
-  function draw() {
-    if (!dom.ctx || !state.w) return;
-    const ctx = dom.ctx, w = state.w, h = state.h, v = state.view;
-    if (!v.scale) return;
-    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    const zoom = getZoomFactor();
-    const phase = state.phase, period = state.period, layers = state.layers;
+  // The base map and its labels only change when the view, year, layer set or
+  // drill path changes.  Hover / selection redraws used to rebuild every path,
+  // run the label layout and re-rasterise the whole atlas just to move one
+  // highlight outline.  They now composite two cached off-screen layers and
+  // draw only the cheap highlight pass on top; cache keys are derived from
+  // the actual render inputs so every mutation path invalidates safely.
+  const renderObjIds = new WeakMap();
+  let renderObjSeq = 0;
+  function renderObjId(o) {
+    if (!o) return 0;
+    let id = renderObjIds.get(o);
+    if (!id) { id = ++renderObjSeq; renderObjIds.set(o, id); }
+    return id;
+  }
+  function renderCacheKey() {
+    const v = state.view, l = state.layers || {}, path = state.drillPath || [];
+    let pk = '';
+    for (let i = 0; i < path.length; i++) pk += (path[i] ? renderObjId(path[i]) : 0) + '.';
+    return [
+      state.year, state.periodId || '', state.countyKey || '',
+      state.phase ? (state.phase.key || '') + '@' + state.phase.f : '',
+      renderObjId(state.hierarchy), state.hierarchy ? state.hierarchy.nodes.length : 0,
+      pk,
+      l.counties ? 1 : 0, l.prefectures ? 1 : 0, l.neighbors ? 1 : 0, l.culture ? 1 : 0, l.rivers ? 1 : 0,
+      v.cx, v.cy, v.scale, state.w, state.h, state.dpr, state.refScale,
+      state._parcelDetailOn ? 1 : 0
+    ].join('|');
+  }
+  function renderLayerCanvases() {
+    let rl = state.renderLayers;
+    const cw = Math.max(1, Math.round(state.w * state.dpr));
+    const ch = Math.max(1, Math.round(state.h * state.dpr));
+    if (!rl) {
+      const base = document.createElement('canvas');
+      const labels = document.createElement('canvas');
+      rl = state.renderLayers = {
+        base: base, labels: labels, baseCtx: base.getContext('2d'), labelCtx: labels.getContext('2d'),
+        key: null, cw: 0, ch: 0
+      };
+    }
+    if (rl.cw !== cw || rl.ch !== ch) {
+      rl.base.width = cw; rl.base.height = ch;
+      rl.labels.width = cw; rl.labels.height = ch;
+      rl.cw = cw; rl.ch = ch; rl.key = null;
+    }
+    return rl;
+  }
+  function paintBase(ctx, zoom, phase, period, layers) {
+    const w = state.w, h = state.h, v = state.view;
     const gc = state.geo;
-    applyParcelDetail(zoom);
 
     // water
     ctx.fillStyle = '#d9d5c6'; ctx.fillRect(0, 0, w, h);
@@ -2395,15 +2556,44 @@
       ctx.stroke();
       ctx.restore();
     }
+  }
 
-    // highlight selected & hovered county
+  function draw() {
+    if (!dom.ctx || !state.w) return;
+    const ctx = dom.ctx, w = state.w, h = state.h, v = state.view;
+    if (!v.scale) return;
+    const t0 = performance.now();
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    const zoom = getZoomFactor();
+    const phase = state.phase, period = state.period, layers = state.layers;
+    applyParcelDetail(zoom);
+    const key = renderCacheKey();
+    const rl = renderLayerCanvases();
+    const cached = rl.key === key;
+    let baseMs = 0, labelMs = 0;
+    if (!cached) {
+      const bctx = rl.baseCtx, lctx = rl.labelCtx, d = state.dpr;
+      const tb = performance.now();
+      bctx.setTransform(d, 0, 0, d, 0, 0);
+      bctx.clearRect(0, 0, w, h);
+      paintBase(bctx, zoom, phase, period, layers);
+      baseMs = +(performance.now() - tb).toFixed(2);
+      const tl = performance.now();
+      lctx.setTransform(d, 0, 0, d, 0, 0);
+      lctx.clearRect(0, 0, w, h);
+      drawLabels(lctx, zoom, layers, phase, period);
+      labelMs = +(performance.now() - tl).toFixed(2);
+      rl.key = key;
+    }
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(rl.base, 0, 0, w, h);
+    // highlight selected & hovered county (cheap; reused layers stay cached)
     drawHighlights(ctx);
-
-    // labels & place markers
-    drawLabels(ctx, zoom, layers, phase, period);
+    ctx.drawImage(rl.labels, 0, 0, w, h);
     updateScaleBar();
     if (dom.mapHint) dom.mapHint.classList.toggle('is-hidden', zoom >= 1.75);
     updateHoverCursor();
+    state._renderStats = { cached: cached, labelsRecomputed: !cached, key: key, baseMs: baseMs, labelMs: labelMs, drawMs: +(performance.now() - t0).toFixed(2) };
   }
 
   function drawContinentalDivide(ctx, zoom) {
@@ -3082,13 +3272,19 @@
     if (!f || !f._polysP) return false;
     const bp = f._bp;
     if (bp && (pt[0] < bp[0] || pt[0] > bp[2] || pt[1] < bp[1] || pt[1] > bp[3])) return false;
-    const polys = f._polysP;
+    const polys = f._polysP, pbb = f._pbp, rbb = f._rbp;
+    const x = pt[0], y = pt[1];
     for (let i = 0; i < polys.length; i++) {
       const poly = polys[i];
       if (!poly.length) continue;
+      if (pbb && pbb[i]) { const b = pbb[i]; if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue; }
+      if (rbb && rbb[i]) { const b = rbb[i][0]; if (b && (x < b[0] || x > b[2] || y < b[1] || y > b[3])) continue; }
       if (pointInRing(pt, poly[0])) {
         let inHole = false;
-        for (let h = 1; h < poly.length; h++) { if (pointInRing(pt, poly[h])) { inHole = true; break; } }
+        for (let h = 1; h < poly.length; h++) {
+          if (rbb && rbb[i]) { const b = rbb[i][h]; if (b && (x < b[0] || x > b[2] || y < b[1] || y > b[3])) continue; }
+          if (pointInRing(pt, poly[h])) { inHole = true; break; }
+        }
         if (!inHole) return true;
       }
     }
@@ -3381,10 +3577,13 @@
       if (c.polyIndex !== undefined && c.polyIndex >= 0) return { later: polyOrder.slice(c.polyIndex + 1), indexed: true };
       return { later: [], indexed: false };
     }
-    function visiblePolyAt(c, later, px, py) {
+    function visiblePolyAt(c, later, px, py, insideKnown) {
       const wpt = worldAt(px, py);
       if (!pointInPreparedLand(wpt)) return false;
-      if (!pointInFeatureProjected(c.feature, wpt)) return false;
+      // Grid cells in polygonLabelSpot were already proven inside this
+      // candidate's own polygon by the distance pass; skip the duplicate
+      // O(vertices) ray cast on every ranked cell.
+      if (!insideKnown && !pointInFeatureProjected(c.feature, wpt)) return false;
       // A child label must sit inside the visible (parent-clipped) part of its
       // polygon.  Without this check the label engine could pick a point in a
       // 道/府 sliver that is clipped away at paint time and leave the label
@@ -3498,7 +3697,7 @@
           const cy = rows === 1 ? (gy0 + gy1) / 2 : gy0 + r * syStep;
           const b = boxAt(cx, cy);
           if (overlapBox(b[0], b[1], b[2], b[3], false)) continue;
-          if (!visiblePolyAt(c, later, cx, cy)) continue;
+          if (!visiblePolyAt(c, later, cx, cy, true)) continue;
           return { x: cx, y: cy, ax: cx, ay: cy, centered: true, grid: true };
         }
       }
@@ -3656,13 +3855,19 @@
     if (!f || !f._polysLon) return false;
     const bl = f._bl;
     if (bl && (pt[0] < bl[0] || pt[0] > bl[2] || pt[1] < bl[1] || pt[1] > bl[3])) return false;
-    const polys = f._polysLon;
+    const polys = f._polysLon, pbb = f._pbl, rbb = f._rbl;
+    const x = pt[0], y = pt[1];
     for (let i = 0; i < polys.length; i++) {
       const poly = polys[i];
       if (!poly.length) continue;
+      if (pbb && pbb[i]) { const b = pbb[i]; if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue; }
+      if (rbb && rbb[i]) { const b = rbb[i][0]; if (b && (x < b[0] || x > b[2] || y < b[1] || y > b[3])) continue; }
       if (pointInRing(pt, poly[0])) {
         let inHole = false;
-        for (let h = 1; h < poly.length; h++) { if (pointInRing(pt, poly[h])) { inHole = true; break; } }
+        for (let h = 1; h < poly.length; h++) {
+          if (rbb && rbb[i]) { const b = rbb[i][h]; if (b && (x < b[0] || x > b[2] || y < b[1] || y > b[3])) continue; }
+          if (pointInRing(pt, poly[h])) { inHole = true; break; }
+        }
         if (!inHole) return true;
       }
     }
@@ -3684,11 +3889,26 @@
     return null;
   }
   function pointInPreparedLand(pt) {
-    const land = state.geo && state.geo.land;
+    const gc = state.geo, land = gc && gc.land;
     if (!land || !land.length) return true;
+    const idx = gc.landIndex;
+    const x = pt[0], y = pt[1];
+    if (idx) {
+      if (x < idx.minX || x > idx.maxX || y < idx.minY || y > idx.maxY) return false;
+      const ix = clamp(Math.floor((x - idx.minX) / idx.spanX * idx.nx), 0, idx.nx - 1);
+      const iy = clamp(Math.floor((y - idx.minY) / idx.spanY * idx.ny), 0, idx.ny - 1);
+      const cell = idx.cells[iy * idx.nx + ix];
+      if (!cell) return false;
+      for (let i = 0; i < cell.length; i++) {
+        const L = cell[i], bb = L.bb;
+        if (x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) continue;
+        if (pointInRing(pt, L.p)) return true;
+      }
+      return false;
+    }
     for (let i = 0; i < land.length; i++) {
       const L = land[i], bb = L.bb;
-      if (pt[0] < bb[0] || pt[0] > bb[2] || pt[1] < bb[1] || pt[1] > bb[3]) continue;
+      if (x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) continue;
       if (pointInRing(pt, L.p)) return true;
     }
     return false;
@@ -4224,7 +4444,7 @@
     initMapEngine();
     buildSearchIndex();
     dom.yearSlider.min = '0'; dom.yearSlider.max = String(AXIS_MAX);
-    window.__atlas = { state: state, setYear: setYear, draw: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, fitEurasia: fitEurasia, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, scopedNeighborNames: scopedNeighborNames, drillBack: collapseDrill, drillHome: drillHome, drillToDepth: drillToDepth, expandNode: expandDrillNode, frontier: function () { return getHierView().frontier; }, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); }, colorInfoForPref: function (name) { if (!state.countyData) return null; const prefs = state.countyData.prefs || []; const f = prefs.filter(function (x) { return x.n === name; })[0]; if (!f) return null; const info = cellPaintInfo(f); return { name: f.n, kind: f.k || '', style: info.style, base: info.base, level: info.level, jimi: info.jimi }; }, hierColorForPref: function (name) { if (!state.hierarchy) return null; const node = state.hierarchy.nodes.filter(function (n) { return n.kind === 'pref' && n.n === name; })[0]; if (!node) return null; const lv = hierarchyJimiLevel(node); return { name: node.n, kind: node.k || '', fill: nodeFillHex(node), jimi: lv, parent: node.parent ? node.parent.n : '' }; } };
+    window.__atlas = { state: state, setYear: setYear, draw: function () { if (state.renderLayers) state.renderLayers.key = null; draw(); }, drawCached: draw, requestDraw: requestDraw, fitCurrentPeriod: fitCurrentPeriod, fitEurasia: fitEurasia, zoomBy: zoomBy, zoomAt: zoomAt, goToPeriod: goToPeriod, periodForYear: periodForYear, hitTest: hitTest, screenOfLonLat: screenOfLonLat, scopedNeighborNames: scopedNeighborNames, drillBack: collapseDrill, drillHome: drillHome, drillToDepth: drillToDepth, expandNode: expandDrillNode, frontier: function () { return getHierView().frontier; }, handleClickAt: function (px, py) { handleMapClick(px, py); }, active: function () { return RUL.active(state.year); }, colorInfoForPref: function (name) { if (!state.countyData) return null; const prefs = state.countyData.prefs || []; const f = prefs.filter(function (x) { return x.n === name; })[0]; if (!f) return null; const info = cellPaintInfo(f); return { name: f.n, kind: f.k || '', style: info.style, base: info.base, level: info.level, jimi: info.jimi }; }, hierColorForPref: function (name) { if (!state.hierarchy) return null; const node = state.hierarchy.nodes.filter(function (n) { return n.kind === 'pref' && n.n === name; })[0]; if (!node) return null; const lv = hierarchyJimiLevel(node); return { name: node.n, kind: node.k || '', fill: nodeFillHex(node), jimi: lv, parent: node.parent ? node.parent.n : '' }; } };
     setYear(CFG.year.initial, { initial: true, source: 'init', fit: true }).catch(function (err) {
       console.error(err);
       const sub = $('.loading-sub'); if (sub) sub.textContent = '舆图载入失败，请刷新页面重试';
