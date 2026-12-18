@@ -100,8 +100,20 @@
   const henanBranch = frontier().filter(function (n) { return n.parent === henan; });
   check(henanBranch.length > 0 && henanBranch.every(function (n) { return n.kind === 'pref'; }),
     '河南道 exposes only its prefecture tier (no promoted county seats)');
-  check(henan.children.some(function (n) { return n.kind === 'county'; }),
-    '河南道 still keeps its parentless county seats in the data tree');
+  const henanCountyCount = function (node) {
+    let n = 0;
+    (function walk(cur) {
+      cur.children.forEach(function (c) {
+        if (c.kind === 'county') n++;
+        if (c.children && c.children.length) walk(c);
+      });
+    })(node);
+    return n;
+  };
+  check(henanCountyCount(henan) > 0 && henan.children.some(function (n) { return n.kind === 'pref' && n._synthetic; }),
+    '河南道 keeps every parentless county seat in the data tree under a 府州未详 group');
+  check(henan.children.every(function (n) { return n.kind === 'pref'; }),
+    'parentless county seats are exposed through the 府州未详 wrapper, not as promoted 道-level children');
   const prefWithKids = henan.children.filter(function (n) {
     return n.kind === 'pref' && n.children.some(function (c) { return c.kind === 'county'; });
   })[0];

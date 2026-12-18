@@ -565,6 +565,19 @@
       }
       ctx.closePath();
     }
+    // Small sourced offshore units omitted by the generalized NE coastline
+    // are part of the allowed land mask for this frame (see buildHierarchy).
+    const hier = state.hierarchy;
+    if (hier) {
+      for (let i = 0; i < hier.nodes.length; i++) {
+        const node = hier.nodes[i];
+        if (!node._offLand || !node.feature) continue;
+        const f = node.feature;
+        if (!f._polysP || !f._polysP.length) continue;
+        any = true;
+        pathForFeature(ctx, f);
+      }
+    }
     if (!any) return false;
     ctx.clip('nonzero');
     return true;
@@ -1225,7 +1238,142 @@
       attach(parent, node);
     });
 
-    // 5. Stable sibling colour indices (coprime step so adjacent entries in
+    // 5b. Offshore / detached sourced units.  A small prefecture such as
+    //     1911 定海厅 or 南澳厅 can be attached to the correct province after
+    //     a nearest-region fallback, or carry islands outside the simplified
+    //     province outline.  Clipping those children to the parent erased the
+    //     island geometry completely.  Flag them so paint, labels and hit
+    //     testing use the sourced polygon itself instead of the parent mask.
+    for (let i = 0; i < h.nodes.length; i++) {
+      const n = h.nodes[i];
+      if (n.point || !n.parent || !n.parent.feature || !n.feature || !n.anchor) continue;
+      if (!n.parent.feature._polysLon || !n.parent.feature._polysLon.length) continue;
+      let outside = !pointInFeature(n.parent.feature, n.anchor);
+      if (!outside && n.kind === 'pref' && (n.feature._area || Infinity) < 0.5) {
+        const b = n.feature._bl, pb = n.parent.feature._bl;
+        if (b && pb && (b[0] < pb[0] - 0.02 || b[2] > pb[2] + 0.02 || b[1] < pb[1] - 0.02 || b[3] > pb[3] + 0.02)) outside = true;
+      }
+      if (outside) n._outsideParent = true;
+    }
+
+    // 6. Strict-tier wrapper groups.  CHGIS has many county seats whose
+    //    prefecture polygon is missing, and some prefecture polygons that sit
+    //    outside every 道/路/省.  They used to be attached directly to a region
+    //    or polity, where visibleChildrenOf() correctly refused to mix tiers
+    //    and the whole subtree became unreachable from the map.  Rather than
+    //    dropping or promoting those real units, or inventing a prefecture
+    //    boundary, add an explicit navigation-only group at the missing tier.
+    //    The group merely reuses its parent's polygon as a click target and
+    //    is labelled “省道未详 / 府州未详”; it adds no place name, no border
+    //    and no historical parentage.  Every original node stays reachable in
+    //    country -> province -> prefecture -> county click order.
+    function syntheticFeature(parentFeature, name, kindLabel) {
+      const src = parentFeature || {};
+      const f = { n: name, k: kindLabel, synth: 1, _synthGroup: 1, _prepared: true };
+      const anchor = featureAnchorOf(src);
+      if (anchor) f.xy = anchor;
+      const shared = ['g', '_polysLon', '_polysP', '_bl', '_bp', '_pbl', '_pbp', '_rbl', '_rbp',
+        '_area', '_maxSeg', '_geomBase', '_geomDetail', '_anchor'];
+      for (let i = 0; i < shared.length; i++) {
+        if (src[shared[i]] !== undefined) f[shared[i]] = src[shared[i]];
+      }
+      return f;
+    }
+    function syntheticChildNode(parent, level) {
+      const kind = level === 1 ? 'region' : 'pref';
+      const name = kind === 'region' ? '省道未详' : '府州未详';
+      const feat = syntheticFeature(parent.feature, name, kind === 'region' ? '省道待考' : '府州待考');
+      const node = makeNode(kind, feat, { n: name, k: feat.k });
+      node._synthetic = true;
+      node.parent = parent;
+      h.nodes.push(node);
+      h.counts[kind] = (h.counts[kind] || 0) + 1;
+      return node;
+    }
+    function normalizeTierChildren(parent) {
+      if (!parent || !parent.children.length) return;
+      const parentLevel = HIER_LEVEL[parent.kind];
+      if (typeof parentLevel !== 'number' || parentLevel >= 3) return;
+      const wanted = parentLevel + 1;
+      let minLevel = Infinity;
+      for (let i = 0; i < parent.children.length; i++) {
+        const lv = nodeHierLevel(parent.children[i]);
+        if (lv < minLevel) minLevel = lv;
+      }
+      if (minLevel === Infinity) return;
+      if (minLevel > wanted) {
+        const group = syntheticChildNode(parent, wanted);
+        group.children = parent.children;
+        for (let i = 0; i < group.children.length; i++) group.children[i].parent = group;
+        parent.children = [group];
+        normalizeTierChildren(group);
+        return;
+      }
+      const same = [], deeper = [];
+      for (let i = 0; i < parent.children.length; i++) {
+        const child = parent.children[i];
+        if (nodeHierLevel(child) > wanted) deeper.push(child); else same.push(child);
+      }
+      if (deeper.length) {
+        const group = syntheticChildNode(parent, wanted);
+        group.children = deeper;
+        for (let i = 0; i < deeper.length; i++) deeper[i].parent = group;
+        // Put the fallback group first: its polygon reuses the parent shape,
+        // so real sibling blocks (later in draw/hit order) always win where
+        // they exist.  The group is only hit in the otherwise empty gap.
+        parent.children = [group].concat(same);
+        normalizeTierChildren(group);
+      }
+      for (let i = 0; i < parent.children.length; i++) {
+        const child = parent.children[i];
+        if (child.kind === 'region' || child.kind === 'pref' || child.kind === 'polity') normalizeTierChildren(child);
+      }
+    }
+    for (let i = 0; i < h.roots.length; i++) normalizeTierChildren(h.roots[i]);
+
+    // 6b. Small offshore units omitted by the Natural Earth 1:50m land mask
+    //     (e.g. 1911 定海厅 on Zhoushan and 南澳厅 on Nan'ao).  Without this
+    //     they were present in the tree but clipped out of every paint pass,
+    //     so they had no fill, no label and no clickable pixel.  Mark only
+    //     small polygons whose seat anchor is outside NE land; clipToLand()
+    //     and the hit-test land mask then admit exactly those sourced shapes.
+    if (state.geo && state.geo.land && state.geo.land.length) {
+      for (let i = 0; i < h.nodes.length; i++) {
+        const n = h.nodes[i];
+        if (!n.feature || n.point || !n.anchor || !n.feature._polysLon || !n.feature._polysLon.length) continue;
+        if ((n.feature._area || 0) >= 0.5) continue;
+        const q = project(n.anchor[0], n.anchor[1]);
+        if (!pointInNeLand(q)) n._offLand = true;
+      }
+    }
+
+    // 6c. Some sourced polygons overlap a same-tier sibling heavily enough
+    //     that the node has no visible pixel left (e.g. 1420 永宁府 is covered
+    //     by smaller 澜沧卫/丽江府 etc.).  Sorting by area rescues nested
+    //     smaller units, but a union of smaller siblings can still hide a
+    //     larger one.  If a polygon's own anchor is inside a sibling that is
+    //     painted/tested after it, give it the same anchor marker as a
+    //     navigation group so its card remains reachable; the sourced polygon
+    //     itself is unchanged and stays in the tree/paint pass.
+    for (let i = 0; i < h.nodes.length; i++) {
+      const parent = h.nodes[i];
+      if (!parent.children || parent.children.length < 2) continue;
+      const ordered = parent.children.slice().sort(compareTierNodes);
+      for (let a = 0; a < ordered.length; a++) {
+        const node = ordered[a];
+        if (node.point || node._synthetic || !node.anchor || !node.feature || !node.feature._polysLon) continue;
+        const ax = node.anchor[0], ay = node.anchor[1];
+        for (let b = a + 1; b < ordered.length; b++) {
+          const sib = ordered[b];
+          if (sib.point || !sib.feature || !sib.feature._polysLon) continue;
+          const bb = sib.feature._bl;
+          if (bb && (ax < bb[0] || ax > bb[2] || ay < bb[1] || ay > bb[3])) continue;
+          if (pointInFeature(sib.feature, node.anchor)) { node._overlapMarker = true; break; }
+        }
+      }
+    }
+
+    // 7. Stable sibling colour indices (coprime step so adjacent entries in
     //    data order always differ) and depths.
     function walk(node, depth) {
       node.depth = depth;
@@ -1263,6 +1411,18 @@
     const lv = node && HIER_LEVEL[node.kind];
     return typeof lv === 'number' ? lv : 99;
   }
+  // Fallback/navigation groups paint first and are hit last; real polygons
+  // paint largest -> smallest so a smaller nested unit wins over its larger
+  // sibling; point markers come last in the array but hitTest() tests them
+  // before polygons.
+  function compareTierNodes(a, b) {
+    const ag = (a._synthetic || a.kind === 'fallback') ? 0 : 1;
+    const bg = (b._synthetic || b.kind === 'fallback') ? 0 : 1;
+    if (ag !== bg) return ag - bg;
+    if (a.point !== b.point) return a.point ? 1 : -1;
+    if (!a.point && !b.point) return (b.feature._area || 0) - (a.feature._area || 0);
+    return 0;
+  }
   function visibleChildrenOf(node, layers) {
     const kids = node.children.filter(function (ch) { return nodeVisibleInLayers(ch, layers); });
     if (kids.length < 2) return kids;
@@ -1271,7 +1431,13 @@
       const lv = nodeHierLevel(kids[i]);
       if (lv < minLevel) minLevel = lv;
     }
-    return kids.filter(function (ch) { return nodeHierLevel(ch) === minLevel; });
+    const tier = kids.filter(function (ch) { return nodeHierLevel(ch) === minLevel; });
+    // Paint larger polygons first and smaller polygons last: a small sourced
+    // unit nested inside a larger overlapping sibling (e.g. 1820 吉林厅 inside
+    // 吉林副都统辖区) then remains visible/clickable instead of being erased
+    // by the larger block painted after it.
+    tier.sort(compareTierNodes);
+    return tier;
   }
   // 初始层级（用户已确认）：
   //   1) 统一王朝（只有一个主权政权 main，没有 rival/vassal 并立）不显示王朝
@@ -1288,7 +1454,14 @@
     if (sovereign.length !== 1) return [];
     const main = sovereign[0];
     if (main.role !== 'main' || !main.children || !main.children.length) return [];
-    return [main];
+    // Navigation-only 省道/府州未详 wrappers keep the click order complete but
+    // must not change the familiar default depth: auto-open a wrapper only
+    // when it is the sole child, landing where the old default landed.
+    const path = [main];
+    while (path[path.length - 1].children.length === 1 && path[path.length - 1].children[0]._synthetic) {
+      path.push(path[path.length - 1].children[0]);
+    }
+    return path;
   }
   function invalidateHierView() { state.hierView = null; }
   function getHierView() {
@@ -2680,6 +2853,14 @@
     return node._fillColor;
   }
   function nodePaint(node) {
+    // A navigation-only wrapper must not look like a new historical
+    // prefecture/province: inherit the parent fill exactly and draw no
+    // boundary of its own.  Its label explains that this is an unassigned
+    // gap group, not a sourced polygon.
+    if (node && node._synthetic && node.parent) {
+      const base = nodePaint(node.parent);
+      return { fill: base.fill, alpha: base.alpha, stroke: base.stroke, lw: 0, dash: null };
+    }
     if (!node.parent && node.kind === 'polity') {
       const p = polityPaint(node.feature, state.period);
       return { fill: p.fill, alpha: p.alpha, stroke: p.stroke, lw: p.lw, dash: p.dash };
@@ -2721,7 +2902,7 @@
       // outside it and draw a boundary across a neighbouring polity.  This is
       // the same geometric rule used for 1911 parcels under a prefCell; the
       // source geometry itself is left untouched.
-      if (par && par.feature && par.feature._polysP && par.feature._polysP.length) {
+      if (par && par.feature && par.feature._polysP && par.feature._polysP.length && !node._outsideParent) {
         ctx.save();
         ctx.beginPath(); pathForFeature(ctx, par.feature);
         ctx.clip('evenodd');
@@ -2749,6 +2930,7 @@
     function drawPolygonStroke(node) {
       const f = node.feature;
       if (!f || !f._polysP || !f._polysP.length) return;
+      if (f._synthGroup) return; // navigation-only fallback, never a sourced border
       const paint = nodePaint(node);
       const outsideCulture = node.kind === 'polity' && node.role === 'neighbor' && phase.cul;
       function paintStroke() {
@@ -2833,6 +3015,23 @@
         ctx.save(); ctx.fillStyle = 'rgba(60,58,46,.8)';
         ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI * 2); ctx.fill(); ctx.restore();
       }
+    }
+    // Navigation-only 省道/府州未详 groups carry a small dashed diamond at
+    // their anchor.  It is separate from sourced place markers, always
+    // clickable even when real sibling polygons cover the inherited outline,
+    // and the matching hover/card text says this is a fallback menu group.
+    const front = getHierView().frontier;
+    for (let i = 0; i < front.length; i++) {
+      const node = front[i];
+      if (!(node._synthetic || node._overlapMarker) || !node.anchor) continue;
+      const q = project(node.anchor[0], node.anchor[1]);
+      const x = (q[0] - v.cx) * v.scale + w / 2, y = hh / 2 - (q[1] - v.cy) * v.scale;
+      if (x < -8 || x > w + 8 || y < -8 || y > hh + 8) continue;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = 'rgba(253,249,240,.9)'; ctx.strokeStyle = 'rgba(120,85,42,.82)';
+      ctx.lineWidth = 1; ctx.setLineDash([2.2, 1.6]);
+      ctx.fillRect(-4.2, -4.2, 8.4, 8.4); ctx.strokeRect(-4.2, -4.2, 8.4, 8.4);
+      ctx.setLineDash([]); ctx.restore();
     }
   }
 
@@ -3367,9 +3566,15 @@
           addCand(cands, { text: node.n, anchor: f._anchor, size: size, priority: priority, weight: weight, font: 'serif', color: color, halo: halo, spacing: spacing, isLabel: true, kind: 'polity', role: role, feature: f, node: node, polyIndex: pidx });
         } else if (node.kind === 'region') {
           if (!node.anchor) return;
+          // A fallback group that shares space with real sibling provinces is
+          // deliberately unlabelled: its geometry is only the parent outline
+          // and its anchor would otherwise print "省道未详" over a real one.
+          // Hover/click still resolves the uncovered gap to this group.
+          if (node._synthetic && node.parent && node.parent.children.some(function (c) { return c !== node && !c._synthetic && c.kind === 'region'; })) return;
           addCand(cands, { text: node.n, anchor: node.anchor, size: isModernLike ? 13.8 : 14.6, priority: 92, weight: 600, font: 'serif', color: 'rgba(59,54,41,.66)', halo: 'rgba(249,245,235,.8)', spacing: 1.4, isLabel: true, kind: 'region', role: 'region', feature: node.feature, node: node, polyIndex: pidx });
         } else if (node.kind === 'pref') {
           const f = node.feature, anchor = node.anchor; if (!anchor) return;
+          if (node._synthetic && node.parent && node.parent.children.some(function (c) { return c !== node && !c._synthetic && c.kind === 'pref'; })) return;
           const jimi = jimiLevelForCell(f);
           addCand(cands, {
             text: node.n, anchor: anchor, size: isModern ? 10.4 : 10.8,
@@ -3588,7 +3793,7 @@
       // polygon.  Without this check the label engine could pick a point in a
       // 道/府 sliver that is clipped away at paint time and leave the label
       // floating over the neighbouring polity.
-      if (c.node && c.node.parent && c.node.parent.feature &&
+      if (c.node && c.node.parent && c.node.parent.feature && !c.node._outsideParent &&
           !pointInFeatureProjected(c.node.parent.feature, wpt)) return false;
       const role = c.role || (c.feature && c.feature.r) || '';
       if (role === 'neighbor' && cul && pointInFeatureProjected(cul, wpt)) return false;
@@ -3888,7 +4093,11 @@
     if (node.kind === 'early') return { kind: 'early', point: node.feature, layer: 'early', node: node };
     return null;
   }
-  function pointInPreparedLand(pt) {
+  // Raw Natural Earth 1:50m land test.  Small offshore administrative units
+  // (for example 1911 定海厅/南澳厅) can sit wholly on islands omitted by that
+  // generalized coastline; they are handled by _offLand below instead of
+  // being silently clipped into invisibility.
+  function pointInNeLand(pt) {
     const gc = state.geo, land = gc && gc.land;
     if (!land || !land.length) return true;
     const idx = gc.landIndex;
@@ -3913,10 +4122,36 @@
     }
     return false;
   }
+  function pointInPreparedLand(pt) {
+    if (pointInNeLand(pt)) return true;
+    // Admit the sourced small-island polygons that the generalized NE land
+    // mask omits.  The set is filled in buildHierarchy (anchor outside NE land
+    // and small area), so this cannot open arbitrary ocean clicks.
+    const h = state.hierarchy;
+    if (!h) return false;
+    for (let i = 0; i < h.nodes.length; i++) {
+      const n = h.nodes[i];
+      if (!n._offLand || !n.feature || n.point) continue;
+      if (pointInFeatureProjected(n.feature, pt)) return true;
+    }
+    return false;
+  }
   function hitTest(px, py) {
     const hv = getHierView(), frontier = hv.frontier;
     if (!frontier.length) return null;
     const v = state.view, w = state.w, h = state.h;
+    // A navigation-only 省道/府州未详 group can be completely overlapped by
+    // real sibling blocks (for example 398 年 后燕's four real 州 cover its
+    // whole polity outline while some prefectures sit outside those州).  Its
+    // anchor marker is therefore hit first, so the group stays reachable even
+    // when its inherited parent polygon has no uncovered pixel.
+    for (let i = frontier.length - 1; i >= 0; i--) {
+      const node = frontier[i];
+      if (!(node._synthetic || node._overlapMarker) || !node.anchor) continue;
+      const q = project(node.anchor[0], node.anchor[1]);
+      const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+      if ((x - px) * (x - px) + (y - py) * (y - py) <= 121) return hitForNode(node);
+    }
     // Point units are painted on top of polygons; test them first.
     for (let i = frontier.length - 1; i >= 0; i--) {
       const node = frontier[i];
@@ -3943,7 +4178,7 @@
       // test must apply the same mask. Otherwise an invisible sliver of a
       // misaligned 道/府/县 outside its parent would remain clickable and
       // would contradict the boundary that is actually drawn.
-      if (node.parent && node.parent.feature && !pointInFeature(node.parent.feature, ll)) continue;
+      if (node.parent && node.parent.feature && !node._outsideParent && !pointInFeature(node.parent.feature, ll)) continue;
       return hitForNode(node);
     }
     // An expanded ancestor is still painted as the base of its children.  If
@@ -3990,6 +4225,8 @@
       html = '<b>' + escapeHtml(f.n) + '</b><i>' + escapeHtml(f.k || '县级政区') + '</i>';
       if (f.p) html += '<span>属 ' + escapeHtml(f.p) + '</span>';
       if (f.loc) html += '<span class="loc">' + escapeHtml(f.loc) + '</span>';
+    } else if (hit.feature && hit.feature._synthGroup) {
+      html = '<b>' + escapeHtml(hit.feature.n) + '</b><i>待考分组 · 导航用</i><span>' + (hit.node && hit.node.children ? hit.node.children.length : 0) + ' 个原有下级单位 · 无独立边界</span>';
     } else if (hit.kind === 'pref') {
       const f = hit.feature;
       const jimi = jimiLevelForCell(f);
@@ -4010,6 +4247,7 @@
       html = '<b>' + escapeHtml(hit.point.n) + '</b><i>' + escapeHtml(hit.point.k || '县邑') + '</i>' + (hit.point.loc ? '<span class="loc">' + escapeHtml(hit.point.loc) + '</span>' : '');
     }
     if (hit.gap) html += '<span>未绘' + escapeHtml(hit.gapLevel || '高级政区') + '界 · 源数据缺环</span>';
+    if (hit.node && hit.node._overlapMarker) html += '<span>与同级地块重叠 · 点击打开</span>';
     return html + (hit.node ? drillHintForNode(hit.node) : '');
   }
   function scheduleHover() {
@@ -4171,6 +4409,22 @@
         '<div class="pc-crumbs">' + crumbsHTML([{ text: '战国', cls: 'crumb-top' }, { text: p.k || '县邑' }, { text: p.n, cls: 'crumb-now' }]) + '</div>' +
         '<div class="pc-grid"><div class="pc-cell"><b>类型</b><span>' + escapeHtml(p.k || '县邑') + '</span></div><div class="pc-cell"><b>治所今地</b><span>' + escapeHtml(p.loc || '未详') + '</span></div></div>' +
         '<p class="pc-note">据 CHGIS V6 县治点；战国县邑可考者有限，仅作点位示意，不绘辖区。</p>';
+    } else if (hit.feature && hit.feature._synthGroup) {
+      const f = hit.feature, node = hit.node;
+      const isProvince = hit.kind === 'region';
+      const label = isProvince ? '省道待考分组' : '府州待考分组';
+      const chain = [];
+      for (let cur = node ? node.parent : null; cur; cur = cur.parent) chain.unshift(cur.n);
+      chain.push(f.n);
+      const childCount = node && node.children ? node.children.length : 0;
+      dom.placeCard.innerHTML = '<div class="pc-top"><div><span class="pc-kicker">' + label + '</span><h3 class="pc-title">' + escapeHtml(f.n) + '</h3></div><button type="button" class="pc-close" aria-label="关闭地点卡片">×</button></div>' +
+        '<div class="pc-crumbs">' + crumbsHTML(chain.map(function (name, i) { return { text: name, cls: i === chain.length - 1 ? 'crumb-now' : 'crumb-top' }; })) + '</div>' +
+        '<div class="pc-grid">' +
+          '<div class="pc-cell"><b>用途</b><span>逐层检索的兜底分组，不是新增政区</span></div>' +
+          '<div class="pc-cell"><b>下辖条目</b><span>' + childCount + ' 个' + (isProvince ? '府州/县级单位' : '县级单位') + '</span></div>' +
+          '<div class="pc-cell"><b>图面轮廓</b><span>沿用父级' + (isProvince ? '政权' : '省道/路') + '轮廓，无独立边界</span></div>' +
+        '</div>' +
+        '<p class="pc-note">源数据中有 ' + childCount + ' 个' + (isProvince ? '府州' : '县级') + '单位缺少可核对的' + (isProvince ? '省/道/路' : '府/州') + '归属，故按' + (isProvince ? '所属政权' : '所属道/路/省') + '归入本组。它只是让这些原有地块仍能按国→省→郡→县依次点开的导航入口，不新增历史地名、不推断隶属，也不绘制新的历史边界。</p>';
     } else if (hit.kind === 'pref') {
       const f = hit.feature;
       const meta = state.countyMeta || {};

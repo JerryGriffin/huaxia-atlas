@@ -214,6 +214,7 @@ button:focus-visible,input:focus-visible,a:focus-visible,canvas:focus-visible{ou
 .swatch-pref{border:1px solid rgba(38,47,40,.55);background:rgba(255,248,235,.28);border-radius:2px;}
 .swatch-bounds{border:1px solid rgba(73,51,29,.5);background:rgba(255,248,235,.38);border-radius:1px;}
 .swatch-fallback{border:1px dashed rgba(92,71,40,.72);background:rgba(231,216,189,.62);border-radius:1px;}
+.swatch-anchor{width:10px;height:10px;border:1px dashed rgba(120,85,42,.82);background:rgba(253,249,240,.9);border-radius:0;transform:rotate(45deg);}
 .swatch-divide{width:14px;height:2px;border-radius:0;background:repeating-linear-gradient(90deg,rgba(105,72,34,.68) 0 3px,transparent 3px 5px);}
 .legend-meta{margin-top:7px;padding-top:7px;border-top:1px solid var(--line);font-size:9.5px;letter-spacing:.01em;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .map-scale{position:absolute;right:20px;bottom:42px;z-index:3;display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;font-size:9px;color:rgba(31,38,34,.64);letter-spacing:.03em;}

@@ -119,6 +119,9 @@ py tools/validate_hartwell_fills.py .
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
 | `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、v1.26 覆盖补全后唐 13 道均有几何、原边地缺口命中真实河北道且无旧缺环标注 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
+| `blocks_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`（全量 2,957 年） | 按菜单实际的可见子级规则遍历全部年份：核对每个非邻国区块可达（当前 3,240,394 个、0 不可达）、多边形有非空且可填充的几何（407,849 个）、点有有效锚点（2,832,545 个）、每个可见子级集合只属同一层；核对「省道未详/府州未详」分组有子节点且几何严格继承父级，统计被兄弟重叠完全遮住的优先命中标记（当前 57 个年×块） |
+| `block_clicks_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、Canvas 命中接口 | 对 11 个代表年（含 -221、398、400、742、980、1200、1300、1420、1755、1820、1911）做真实像素点击：2,250 个有下级菜单的区块全部展开到其可见子级，2,872 个叶多边形全部打开资料卡；显式回归 1911 定海厅/南澳厅、398 后燕被遮住的未详分组、1820 吉林厅嵌套重叠（当前 16 项） |
+| `all_block_clicks_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`（全部 2,957 年） | 逐一点击 335,677 个有下级菜单的非邻国区块：点击必须展开该节点并让其可见子级全部进入前沿；耗时数分钟，用于发布前全量验收 |
 | `hartwell_fill_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData`、`.place-card` | 校验 Hartwell v5 补全：742 年河南道 33 个府州面（28 个 Hartwell 补全）、760 年山南西道 14 个 Hartwell 补全面、来源字段/卡片标明 Hartwell 切片、CHGIS `prefBounds` 不变、补全面不认领无父县治、1080/1200/1391 使用对应切片（24 项） |
 | `audit_chgis_years.js` | `.build/raw/` CHGIS 原始 GeoJSON、`data/counties/annual/`（Node 离线） | 对 -221—1911 共 2,132 个历年做计数与记录级对照，统计县治/府州/府治点的缺失、源内重复与展示层去重结果；写入 `docs/CHGIS_YEAR_AUDIT.md` |
 | `validate_neighbor_scope.js` | `data/polities/*.js`、`data/neighbor-scope.js`（Node 离线） | 校验分组无重名、117 个配置名称均在源数据中、时期表仅引用已定义分组、指定无关名称均未归组 |
@@ -227,6 +230,9 @@ node tools/cdp_run.js . tools/quality_smoke.js .build/quality-smoke.png 9000 144
 node tools/cdp_run.js . tools/algorithm_smoke.js .build/algorithm-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/all_years_smoke.js .build/all-years-smoke.png 9000 1440,900
 node tools/cdp_run.js . tools/hartwell_fill_smoke.js .build/hartwell-fill-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/blocks_smoke.js .build/blocks-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/block_clicks_smoke.js .build/block-clicks-smoke.png 9000 1440,900
+node tools/cdp_run.js . tools/all_block_clicks_smoke.js .build/all-block-clicks-smoke.png 9000 1440,900
 node tools/validate_neighbor_scope.js .
 py tools/validate_map_quality.py .
 py tools/validate_hartwell_fills.py .

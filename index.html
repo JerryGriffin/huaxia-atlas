@@ -86,7 +86,7 @@
           <label class="layer-row"><input type="checkbox" data-layer="prefectures" checked><span class="layer-switch"></span><span class="layer-text"><b id="prefLayerTitle">府州地块与界线</b><small id="prefLayerSub">CHGIS 历史面 + Hartwell v5 补全；标明来源</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="neighbors" checked><span class="layer-switch"></span><span class="layer-text"><b>周边政权</b><small id="neighborLayerSub">只显示本期交流较多的邻近文明</small></span></label>
           <label class="layer-row"><input type="checkbox" data-layer="rivers" checked><span class="layer-switch"></span><span class="layer-text"><b>河流水系</b><small>现代水系，仅作方位参照</small></span></label>
-          <p class="layer-note">并立政权时首屏只显示各政权；只有一个王朝时首屏直接显示其省/道/路/郡等高级政区。每次只展开直属下一级（政权→道/路/省→府州→县），不把孙级单位混入父级视图；源数据缺中间一级时不越级补列，缺府州归属的县治仍保留在数据树内。府州地块以 CHGIS 真实多边形为主；对 Hartwell GIS v5 有对应年份切片的阶段（唐 739—763、北宋 1073—1104、南宋/金 1142—1206、明 1389—1407），缺 CHGIS 府州面的地方改用 Hartwell v5 真实府级多边形补齐，并在悬停/资料卡标明来源；其余缺处留白。1911 为县级地块，其余年份为府州地块；县治为点；1911 年无县级多边形的府州用府级余域“未分县”托底。文化圈按时期并合全部境内领土后裁到陆地，不纳入周边其他政权。周边政权按本期交流范围筛选，南亚、北亚林中诸部、西亚、欧洲与海岛诸部不绘。</p>
+          <p class="layer-note">并立政权时首屏只显示各政权；只有一个王朝时首屏直接显示其省/道/路/郡等高级政区。每次只展开直属下一级（政权→道/路/省→府州→县），不把孙级单位混入父级视图；源数据缺中间一级时不越级补列：缺府州/省道归属的原有单位通过仅用于导航的“省道未详/府州未详”分组承接（虚线菱形标记，沿用父级轮廓、不新增政区或边界），仍可逐级点开；被同级重叠完全遮住的区块也用虚线菱形锚点保底。府州地块以 CHGIS 真实多边形为主；对 Hartwell GIS v5 有对应年份切片的阶段（唐 739—763、北宋 1073—1104、南宋/金 1142—1206、明 1389—1407），缺 CHGIS 府州面的地方改用 Hartwell v5 真实府级多边形补齐，并在悬停/资料卡标明来源；其余缺处留白。1911 为县级地块，其余年份为府州地块；县治为点；1911 年无县级多边形的府州用府级余域“未分县”托底。文化圈按时期并合全部境内领土后裁到陆地，不纳入周边其他政权。周边政权按本期交流范围筛选，南亚、北亚林中诸部、西亚、欧洲与海岛诸部不绘。</p>
         </div>
 
         <div class="map-status" id="mapStatus" hidden><span class="spinner"></span><span id="mapStatusText">舆图展开中</span></div>
@@ -102,6 +102,7 @@
             <span class="legend-item"><i class="swatch swatch-divide"></i>欧亚分界</span>
             <span class="legend-item" id="legendBounds" hidden><i class="swatch swatch-bounds"></i>1911 县级地块（逐层展开）</span>
             <span class="legend-item" id="legendFallback" hidden><i class="swatch swatch-fallback"></i>1911 未分县（府级余域）</span>
+          <span class="legend-item"><i class="swatch swatch-anchor"></i>待考分组 / 重叠锚点</span>
           </div>
           <div class="legend-meta" id="legendMeta">县级政区 · CHGIS V6</div>
         </div>

@@ -61,6 +61,15 @@
     check(overlapping === 0, tag + ': drawn label boxes do not overlap each other (' + overlapping + ' overlaps)');
   }
 
+  // Navigation-only 府州未详 groups that share a view with real prefectures
+  // deliberately stay unlabelled: their geometry is just the parent outline,
+  // so a label at the parent anchor would print over a real prefecture.
+  function labelSkippedFor(n) {
+    return !!(n._synthetic && n.parent && n.parent.children.some(function (c) {
+      return c !== n && !c._synthetic && c.kind === n.kind;
+    }));
+  }
+
   /* 1. 742: strict tiering. 唐 → 关内道 may expose only its prefecture tier;
         source county seats without a prefecture parent remain in the data
         tree for provenance but are not promoted into the 道 view. */
@@ -74,8 +83,8 @@
   const guanFrontier = A.frontier().filter(function (n) { return n.parent === guan; });
   check(guanFrontier.length > 0 && guanFrontier.every(function (n) { return n.kind === 'pref'; }),
     '关内道 exposes only its prefecture tier, not unmatched county seats');
-  check(guan.children.some(function (n) { return n.kind === 'county'; }),
-    '关内道 still carries its unmatched county seats in the data tree');
+  check(guan.children.some(function (n) { return n.kind === 'pref' && n._synthetic && n.children.some(function (c) { return c.kind === 'county'; }); }),
+    '关内道 still carries its unmatched county seats in the data tree under a 府州未详 group');
   setViewAt(107.9, 35.1, 7.0); await sleep(200);
   const recs1 = captureLabels();
   const w1 = A.state.w, h1 = A.state.h;
@@ -83,6 +92,7 @@
   let expectedTotal = 0;
   A.frontier().forEach(function (n) {
     if (n.kind !== 'pref' && n.kind !== 'county') return;
+    if (labelSkippedFor(n)) return;
     if (!n.anchor) return;
     const s = A.screenOfLonLat(n.anchor[0], n.anchor[1]);
     if (s[0] < 2 || s[0] > w1 - 2 || s[1] < 2 || s[1] > h1 - 2) return;
@@ -117,6 +127,7 @@
   let expectedBTotal = 0;
   A.frontier().forEach(function (n) {
     if (n.kind !== 'pref' && n.kind !== 'county') return;
+    if (labelSkippedFor(n)) return;
     if (!n.anchor) return;
     const s = A.screenOfLonLat(n.anchor[0], n.anchor[1]);
     if (s[0] < 2 || s[0] > w1 - 2 || s[1] < 2 || s[1] > h1 - 2) return;

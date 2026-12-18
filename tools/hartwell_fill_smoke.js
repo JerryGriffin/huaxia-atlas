@@ -57,13 +57,26 @@
   // 742 关内道: all its CHGIS prefectures were missing; its parentless county
   // seats must remain direct children of the 道 (Hartwell must not adopt them).
   const guan = A.state.hierarchy.nodes.filter(function (n) { return n.kind === 'region' && n.n === '关内道' && n.parent === tang; })[0];
+  function countyDescendants(node) {
+    const out = [];
+    (function walk(cur) {
+      cur.children.forEach(function (c) {
+        if (c.kind === 'county') out.push(c);
+        if (c.children && c.children.length) walk(c);
+      });
+    })(node);
+    return out;
+  }
   check(!!guan, '742 关内道 node exists');
-  check(guan.children.some(function (n) { return n.kind === 'county'; }), '742 关内道 keeps unmatched CHGIS county seats in the tree');
+  check(countyDescendants(guan).length > 0 &&
+    guan.children.some(function (n) { return n.kind === 'pref' && n._synthetic && n.children.some(function (c) { return c.kind === 'county'; }); }),
+    '742 关内道 keeps unmatched CHGIS county seats in the tree under a 府州未详 group');
   check(guan.children.some(function (n) { return n.kind === 'pref' && isHart(n.feature) && hasPoly(n); }),
     '742 关内道 gets Hartwell prefecture polygons');
-  check(guan.children.filter(function (n) { return n.kind === 'county'; }).every(function (n) {
-    return !n.parent || n.parent.kind !== 'pref' || !isHart(n.parent.feature);
-  }), 'no county seat is adopted by a Hartwell-only prefecture');
+  check(guan.children.every(function (n) { return n.kind === 'pref'; }) &&
+    countyDescendants(guan).every(function (n) {
+      return !n.parent || n.parent.kind !== 'pref' || !isHart(n.parent.feature);
+    }), 'no county seat is adopted by a Hartwell-only prefecture');
 
   // ---- 760: 山南西道; Hartwell 741 is the nearest Tang slice ----
   await A.setYear(760); await sleep(600);
