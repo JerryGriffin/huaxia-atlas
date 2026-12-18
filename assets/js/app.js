@@ -4140,19 +4140,9 @@
     const hv = getHierView(), frontier = hv.frontier;
     if (!frontier.length) return null;
     const v = state.view, w = state.w, h = state.h;
-    // A navigation-only 省道/府州未详 group can be completely overlapped by
-    // real sibling blocks (for example 398 年 后燕's four real 州 cover its
-    // whole polity outline while some prefectures sit outside those州).  Its
-    // anchor marker is therefore hit first, so the group stays reachable even
-    // when its inherited parent polygon has no uncovered pixel.
-    for (let i = frontier.length - 1; i >= 0; i--) {
-      const node = frontier[i];
-      if (!(node._synthetic || node._overlapMarker) || !node.anchor) continue;
-      const q = project(node.anchor[0], node.anchor[1]);
-      const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
-      if ((x - px) * (x - px) + (y - py) * (y - py) <= 121) return hitForNode(node);
-    }
-    // Point units are painted on top of polygons; test them first.
+    // Point units are painted on top of polygons; test the real sourced
+    // markers first.  Good county/prefecture seats must never be shadowed by
+    // a fallback anchor that happens to sit at almost the same spot.
     for (let i = frontier.length - 1; i >= 0; i--) {
       const node = frontier[i];
       if (!node.point || !node.anchor) continue;
@@ -4160,6 +4150,18 @@
       const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
       const radius = (node.kind === 'county' || node.kind === 'early') ? 10 : 9;
       if ((x - px) * (x - px) + (y - py) * (y - py) <= radius * radius) return hitForNode(node);
+    }
+    // Navigation-only / overlap-only anchor markers next.  Such a group can be
+    // completely overlapped by real sibling blocks (for example 398 年后燕's
+    // four real 州 cover its whole polity outline, and 317 年 some 府州未详
+    // anchors sit within 0.001° of a real prefecture seat); its marker is
+    // still reachable without ever masking that real point marker.
+    for (let i = frontier.length - 1; i >= 0; i--) {
+      const node = frontier[i];
+      if (!(node._synthetic || node._overlapMarker) || !node.anchor) continue;
+      const q = project(node.anchor[0], node.anchor[1]);
+      const x = (q[0] - v.cx) * v.scale + w / 2, y = h / 2 - (q[1] - v.cy) * v.scale;
+      if ((x - px) * (x - px) + (y - py) * (y - py) <= 121) return hitForNode(node);
     }
     const wpt = worldAt(px, py);
     // Polygon layers are painted through the Natural Earth land mask.  If the

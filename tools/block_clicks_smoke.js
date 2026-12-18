@@ -212,5 +212,22 @@
     }
   }
 
+  // Recheck regression: a fallback anchor can sit within 0.001° of a real
+  // prefecture seat (here 317 年 秦州府州未详 vs the real 秦州 point).  Real
+  // sourced markers must win at that overlap, while the group still has its
+  // own uncovered polygon pixels to click.
+  await A.setYear(317);
+  const synth317 = A.state.hierarchy.nodes.filter(function (n) { return n._synthetic && n.kind === 'pref' && n.parent && n.parent.n === '秦州'; })[0];
+  const real317 = synth317 && synth317.parent.children.filter(function (n) { return n.point && n.kind === 'pref' && n.n === '秦州'; })[0];
+  check(!!synth317 && !!real317, '317 秦州 has both a 府州未详 group and a real 秦州 seat');
+  if (synth317 && real317) {
+    openAncestors(synth317);
+    fitViewToFeature(synth317.parent.feature, 100);
+    const sp = A.screenOfLonLat(real317.anchor[0], real317.anchor[1]);
+    const realHit = A.hitTest(sp[0], sp[1]);
+    check(!!realHit && realHit.node === real317, 'real 317 秦州 seat wins over the almost-coincident fallback marker');
+    check(!!hitPointFor(synth317), 'the 317 秦州 fallback group still has its own clickable polygon pixels');
+  }
+
   return { ok: true, checks: checks, stats: stats, failures: failures };
 })()
