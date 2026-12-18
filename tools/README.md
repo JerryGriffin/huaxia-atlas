@@ -73,6 +73,7 @@ node tools/patch_modern.js .
 py tools/build_geo.py .
 node tools/export_culture_inputs.js .
 py tools/build_region_fills.py . --apply
+node tools/export_culture_inputs.js .
 py tools/build_gapfix.py .
 py tools/build_region_gap_labels.py .
 py tools/build_culture.py .
@@ -86,7 +87,7 @@ py tools/audit_territory_boundaries.py . --md docs/TERRITORY_YEAR_AUDIT.md --bas
 
 `build_region_fills.py`、`build_gapfix.py`、`build_region_gap_labels.py` 与 `build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它们只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。`build_region_fills.py --apply` 必须先运行并回写 `data/polities/*.js`，再重新导出/运行 gapfix、culture 与覆盖校验；顺序是先 `build_gapfix.py` 再 `build_culture.py`：已归属到中国境内政权的空洞补片也要并入文化圈几何。`build_region_gap_labels.py` 只输出剩余缺环的政权名锚点，不修改几何，可在 gapfix 后随时重建；v1.26 补全后输出 0 个锚点。重建后运行 `py tools/validate_region_gaps.py .` 与 `py tools/audit_region_coverage.py . docs/REGION_COVERAGE_AUDIT.md`。
 
-> **v1.29 北宋 1073—1104 重构说明**：`build_hartwell_territories.py` 只改 `data/polities/beisong.js` 中的 `s_beisong_b1`（政权面、路/道界与锚点），随后必须按上面顺序重跑 `export_culture_inputs.js` → `build_region_fills.py --apply` → `build_gapfix.py` → `build_region_gap_labels.py` → `build_culture.py` → `export_hartwell_inputs.js` → `build_hartwell_fills.py`；否则 `data/hartwell-fills/` 仍按旧路界裁剪，会与新路界错位。`build_region_fills.py --apply` 会按规范重写所有分期的政区环起点（几何等价）；如需最小化提交差异，可只保留 `s_beisong_b1` 的变化，但随后仍需验证所有分期。审计 `audit_territory_boundaries.py` 默认读取 `.build/external/hartwell1080_wgs84.geojson` 作 1080 对照；该文件缺失时跳过 Hartwell 对照，其余指标仍可运行。
+> **v1.30 北宋全期重构说明**：`build_hartwell_territories.py` 读取 `.build/external/hartwell1080_p.*` 与 `tools/beisong_hartwell_mapping.json`，重建 `data/polities/beisong.js` 全部 12 个阶段（960—1126）的政权面、路/道界与锚点。必须按上面顺序：`export_culture_inputs.js` → `build_region_fills.py --apply` → **再次** `export_culture_inputs.js`（`validate_region_gaps.py` 与 `build_region_gap_labels.py` 读 `.build/culture-input/phases.json`，不重新导出会校验旧几何）→ `build_gapfix.py` → `build_region_gap_labels.py` → `build_culture.py` → `export_hartwell_inputs.js` → `build_hartwell_fills.py`；否则 `data/hartwell-fills/` 仍按旧路界裁剪，会与新路界错位。归属表 `beisong_hartwell_mapping.json` 记录 301 个宋府州在各阶段的归属与宋路段归属，修改归属需编辑并校验此表。`build_region_fills.py --apply` 会按规范重写所有分期的政区环起点（几何等价）；如需最小化提交差异，可只保留 `data/polities/beisong.js` 的变化（其他时期逐字节恢复），并重新导出后再校验。审计 `audit_territory_boundaries.py` 默认读取 `.build/external/hartwell1080_wgs84.geojson` 作 1080 对照；该文件缺失时跳过 Hartwell 对照，其余指标仍可运行。
 
 > **不要用泰森多边形补县界、府州界或政权面。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除，`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）已废弃；v1.24 曾尝试的府治点 Voronoi 示意补全也已整批撤回。府州缺环只在 `build_hartwell_fills.py` 中使用 Hartwell GIS v5 已发布的真实府级多边形补齐并明确标注来源；不得以任何形式用算法生成替代边界。`build_counties.py` 输出逐年 CHGIS 县治点、CHGIS 府州真实多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
 
@@ -98,8 +99,8 @@ py tools/audit_territory_boundaries.py . --md docs/TERRITORY_YEAR_AUDIT.md --bas
 | `build_preqin_polities.py` | 已生成的 `data/polities/zhanguo.js` 前 403 年诸国轮廓、`data/geo.js` 陆地 | 重写 `data/polities/xizhou.js`（2 期）、`chunqiu.js`（3 期）并替换 `zhanguo.js` 的前 475—前 404 阶段为逐国疆域与分期都邑 |
 | `validate_preqin.py` | `data/polities/xizhou.js`、`chunqiu.js`、`zhanguo.js` | 离线复核 23 个先秦阶段、都邑与所属政权的位置关系（容差 0.05°）及关键年份都城年代断言；失败非零退出 |
 | `build_polities.js` | `custom_polities.json`、`.build/jsm/*` | `data/polities/*.js`（22 个时期的分阶段政权、并立政权、周边、道/路/省轮廓） |
-| `build_hartwell_territories.py` | `.build/external/hartwell1080_p.*`、`data/polities/beisong.js` | v1.29：仅重构 `s_beisong_b1`（1073—1104）的宋/辽/西夏/大理政权面与 24 宋路 + 6 辽道/节度司；按 `H_SUP_PROV`/`H_CHINPROV` 并合真实府级面，写回锚点与 `rg`；不新增名称、不用 Voronoi，不改其他阶段 |
-| `audit_territory_boundaries.py` | `data/polities/beisong.js`、`data/counties/annual/b*.js`、可选 `.build/external/hartwell1080_wgs84.geojson` 与基线 JSON | v1.29：对 960—1126 逐年统计政权边界直段/最长边、CHGIS 活动府州面落在中国政权外的面积、1073—1104 的 Hartwell 1080 缺口/外溢，输出 `docs/TERRITORY_YEAR_AUDIT.md` 与可选 JSON；只读 |
+| `build_hartwell_territories.py` | `.build/external/hartwell1080_p.*`、`data/polities/beisong.js`、`tools/beisong_hartwell_mapping.json` | v1.30：重构 `data/polities/beisong.js` 全部 12 个阶段（960—1126）的宋/辽/金/西夏/大理/党项/十国政权面与宋路、辽/金道界；按 `H_SUP_PROV`/`H_CHINPROV` 并合 Hartwell 1080 真实府级面，按归属表组合各年政权与路段，写回锚点与 `rg`；不新增名称、不用 Voronoi |
+| `audit_territory_boundaries.py` | `data/polities/beisong.js`、`data/counties/annual/b*.js`、可选 `.build/external/hartwell1080_wgs84.geojson` 与基线 JSON | 北宋逐年版图审计：对 960—1126 逐年统计政权边界直段/最长边、CHGIS 活动府州面落在中国政权外的面积、1073—1104 的 Hartwell 1080 缺口/外溢，输出 `docs/TERRITORY_YEAR_AUDIT.md` 与可选 JSON；只读 |
 | `export_culture_inputs.js` | `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js` | `.build/culture-input/`（分期政权/区域几何、陆地、台港澳现行轮廓） |
 | `export_hartwell_inputs.js` | `data/config.js`、`data/polities/*.js`、`data/counties/annual-index.js`、`data/counties/annual/*.js` | `.build/hartwell-input/input.json`（5 个目标阶段的高级政区面及对应年桶的府治点/CHGIS 府州面） |
 | `build_hartwell_fills.py` | `.build/hartwell-input/input.json`、`.build/external/hartwell{741,1080,1200,1391}_p.{shp,shx,dbf,prj}`（Hartwell v5，Big5 属性，Xian80 GK Zone 19） | `data/hartwell-fills/<bucket>.js`：只在当年 CHGIS 府治点无 CHGIS 面时，把包含它且距其最近的 Hartwell 真实府级面裁到高级政区余域后补出；要素带 `hartwell:1`、`hy`、`hsrc`；不改写 CHGIS 源几何，不用 Voronoi，不推断县治父级 |
