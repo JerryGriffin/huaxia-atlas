@@ -71,6 +71,7 @@ py tools/build_modern.py .
 node tools/patch_modern.js .
 py tools/build_geo.py .
 node tools/export_culture_inputs.js .
+py tools/build_region_fills.py . --apply
 py tools/build_gapfix.py .
 py tools/build_region_gap_labels.py .
 py tools/build_culture.py .
@@ -81,7 +82,7 @@ py tools/validate_hartwell_fills.py .
 
 `export_hartwell_inputs.js` 与 `build_hartwell_fills.py` 只读取已经生成的 `data/polities/*.js`、`data/counties/annual/` 以及 `.build/external/` 中解压出的 Hartwell v5 府级 shapefile。它们为 5 个有合适切片的阶段生成 `data/hartwell-fills/<bucket>.js`：唐 739—755 与 758—763 用 741 切片，北宋 1073—1104 用 1080 切片，南宋/金 1142—1206 用 1200 切片，明 1389—1407 用 1391 切片。Hartwell 原始文件来自 Harvard Dataverse `doi:10.7910/DVN/29302`（`v5_Hartwell_2010.zip` 中的 `v5_Hartwell/v5_{0741,1080,1200,1391}_chin_chn_*_p.{shp,shx,dbf,prj}`，复制为 `.build/external/hartwell{741,1080,1200,1391}_p.*`）；raw 包不入库。重建后运行 `py tools/validate_hartwell_fills.py .` 与 `node tools/cdp_run.js . tools/hartwell_fill_smoke.js .build/hartwell-fill-smoke.png 9000 1440,900`。
 
-`build_gapfix.py`、`build_region_gap_labels.py` 与 `build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它们只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。顺序必须是先 `build_gapfix.py` 再 `build_culture.py`：已归属到中国境内政权的空洞补片也要并入文化圈几何。`build_region_gap_labels.py` 只输出缺环的政权名锚点，不修改几何，可在 gapfix 后随时重建；重建后运行 `py tools/validate_region_gaps.py .`。
+`build_region_fills.py`、`build_gapfix.py`、`build_region_gap_labels.py` 与 `build_culture.py` 依赖 `shapely`（2.x）与标准库；输入是上一步导出的 `.build/culture-input/`。它们只读取已经生成的 `data/polities/*.js`、`data/geo.js`、`data/counties/modern.js`，不需要 CHGIS 或江山时序原始文件。`build_region_fills.py --apply` 必须先运行并回写 `data/polities/*.js`，再重新导出/运行 gapfix、culture 与覆盖校验；顺序是先 `build_gapfix.py` 再 `build_culture.py`：已归属到中国境内政权的空洞补片也要并入文化圈几何。`build_region_gap_labels.py` 只输出剩余缺环的政权名锚点，不修改几何，可在 gapfix 后随时重建；v1.26 补全后输出 0 个锚点。重建后运行 `py tools/validate_region_gaps.py .` 与 `py tools/audit_region_coverage.py . docs/REGION_COVERAGE_AUDIT.md`。
 
 > **不要用泰森多边形补县界、府州界或政权面。** 旧版 `build_counties.py` 的 Voronoi 逻辑已删除，`patch_pref_rings.py`（按县级泰森多边形并集重算府州界）已废弃；v1.24 曾尝试的府治点 Voronoi 示意补全也已整批撤回。府州缺环只在 `build_hartwell_fills.py` 中使用 Hartwell GIS v5 已发布的真实府级多边形补齐并明确标注来源；不得以任何形式用算法生成替代边界。`build_counties.py` 输出逐年 CHGIS 县治点、CHGIS 府州真实多边形，以及经 mapshaper 拓扑清理的 1911 年县级/府州地块。
 
@@ -98,10 +99,12 @@ py tools/validate_hartwell_fills.py .
 | `build_hartwell_fills.py` | `.build/hartwell-input/input.json`、`.build/external/hartwell{741,1080,1200,1391}_p.{shp,shx,dbf,prj}`（Hartwell v5，Big5 属性，Xian80 GK Zone 19） | `data/hartwell-fills/<bucket>.js`：只在当年 CHGIS 府治点无 CHGIS 面时，把包含它且距其最近的 Hartwell 真实府级面裁到高级政区余域后补出；要素带 `hartwell:1`、`hy`、`hsrc`；不改写 CHGIS 源几何，不用 Voronoi，不推断县治父级 |
 | `validate_hartwell_fills.py` | `.build/hartwell-input/input.json`、`data/hartwell-fills/*.js` | 校验来源字段、几何/环闭合、锚点落在对应高级政区内，以及 742/760/1080/1200/1391 年同一高级政区裁剪后补全面与 CHGIS 真实面、彼此之间的重叠面积 |
 | `build_gapfix.py` | `.build/culture-input/`（分期政权几何、陆地） | `data/gapfix/<period>.js`：修补全部源数据空洞（仅限盛清上限内）；按相邻关系择优归属中国境内成员（份额≥50%）或邻国；220 年川西、230 年北疆、1420 年哈密等空洞均补为连续领土 |
-| `build_region_gap_labels.py` | `.build/culture-input/`（分期政权几何、高级政区几何、陆地） | `data/regiongaps/<period>.js`：对缺失高级政区多边形的政权缺口碎片（≥0.5 平方度，且未被其他最高级政权覆盖）只写政权名标注锚点；不生成多边形或边界 |
+| `build_region_fills.py` | `.build/culture-input/`（分期政权几何、高级政区几何、陆地） | v1.26 覆盖补全：按锚点归属、裁到父政权、消解兄弟重叠、把剩余陆上缺口并入共享边界最长（离岛取最近）的相邻源政区，回写 `data/polities/*.js` 的 `rg[].g`；不新增政区名称或独立建制 |
+| `audit_region_coverage.py` | `.build/culture-input/`、`data/polities/*.js` | 生成 `docs/REGION_COVERAGE_AUDIT.md`：逐时期/逐分期/逐政权列出政区名、基线缺口、残留缺口、最大片、重叠与越出父面 |
+| `build_region_gap_labels.py` | `.build/culture-input/`（分期政权几何、高级政区几何、陆地） | 兼容脚本：对仍缺失高级政区多边形的政权缺口碎片（≥0.5 平方度）写 `data/regiongaps/<period>.js` 标注锚点；v1.26 补全后为 0 个锚点 |
 | `build_culture.py` | `.build/culture-input/` 与 `data/gapfix/<period>.js` | `data/culture/<period>.js`（逐分期并合中国境内政权的完整领土与已补空洞、裁到陆地的文化圈几何与成员） |
 | `validate_gapfix.py` | 分期输入、`data/gapfix/<period>.js` | 控制台校验补片索引、几何、残留空洞与回归点；失败非零退出 |
-| `validate_region_gaps.py` | 分期输入、`data/regiongaps/<period>.js` | 校验每个缺环锚点都指向正确政权、在政权面内且不在该政权自己的高级政区子面/其他根政权/水域内；失败非零退出 |
+| `validate_region_gaps.py` | 分期输入、`data/polities/*.js`、`data/regiongaps/<period>.js` | v1.26 起校验每个带高级政区的分期：政区归属明确、几何有效、兄弟重叠 <0.01、越出父面 <0.01、陆地缺口单片 <0.001 且每父政权总残留 <0.02 平方度，并断言 `data/regiongaps` 为空（0 个旧缺环标注）；失败非零退出 |
 | `build_counties.py` | `.build/raw/` 的 CHGIS 时间序列、1820/1911 官方切片与 `.build/ref/` 清理后的 1911 多边形 | `data/counties/annual-index.js` + `data/counties/annual/b*.js`（100 年一桶的逐年县治/府州，含预计算父级候选）、`annual/slices.js`（1820/1911 切片）与 `data/counties/parcels-1911.js`（县级地块、canonical 府级单元、`pi` 几何父级与「未分县」余域） |
 | `validate_admin_data.py` | 已生成的 `annual-index.js`、`annual/*.js` 与 `parcels-1911.js` | 控制台校验报告；失败时非零退出 |
 | `build_modern.py` | DataV `County_Level`、`Provinces`，台湾 2010 县市 | `data/counties/modern.js` |
@@ -114,7 +117,7 @@ py tools/validate_hartwell_fills.py .
 | `label_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D `fillText` 记录 | 校验逐层同层级：742 年关内道只列府级、博陵郡只列县级；可见府/县点全部获得标签、标签框不越界不重叠；校验 742 年渤海视图下突厥与渤海标签位于各自可见可点区域 |
 | `algorithm_smoke.js` | 浏览器中的 `window.__atlas`、Canvas 2D 像素读数 | 校验 v1.27 渲染分层缓存（`state._renderStats`）：同状态重绘命中缓存且不重跑标注布局、合成结果与完整重绘逐像素一致、悬浮高亮不失效缓存，换年/缩放/图层开关/逐层展开正确失效；包围盒加速后的 `hitTest` 仍命中 742 年唐并排除太平洋水域 |
 | `validate_map_quality.py` | 已生成的先秦政权/补片与 `parcels-1911.js`（Shapely 离线） | 校验先秦补片后政权间无 >0.02 平方度重叠、小封国折点数、1911 双级地块有效性/无重叠、386 个 canonical 府级单元无重叠且陆上微缝闭合、1,971 个县级地块的 `pi` 最大相交性、385 个「未分县」余域有效/不越界/不与本府县块重叠、县块+余域组合空洞 |
-| `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、高级政区缺环的政权名标注与父级命中回退 |
+| `quality_smoke.js` | 浏览器中的 `window.__atlas`、`window.AtlasGapfix`、`window.AtlasRegionGaps`、Canvas 2D `fillText` | 校验先秦开缝补片已并入绘制政权、小封国至少 22 个折点、1911 的 386 个 canonical 府级单元及定海厅/南澳厅回退、385 个余域子节点、县级 `pi` 父级、展开后的描边顺序、5%/20% LOD 切换、济南府高倍下同一县只标一次、察哈尔「未分县」子节点与标注，以及 742 道面裁剪、洞修补片接缝遮罩、v1.26 覆盖补全后唐 13 道均有几何、原边地缺口命中真实河北道且无旧缺环标注 |
 | `all_years_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData` | 遍历 -1046..1911 的 2,957 个可选年，校验全部可加载、层级/前沿不空、所有政权/高级政区/活跃中国府州多边形/1911 县级与府级地块都在层级树内、1820/1911 官方县治全在树内 |
 | `hartwell_fill_smoke.js` | 浏览器中的 `window.__atlas`、`state.hierarchy`、`state.countyData`、`.place-card` | 校验 Hartwell v5 补全：742 年河南道 33 个府州面（28 个 Hartwell 补全）、760 年山南西道 14 个 Hartwell 补全面、来源字段/卡片标明 Hartwell 切片、CHGIS `prefBounds` 不变、补全面不认领无父县治、1080/1200/1391 使用对应切片（24 项） |
 | `audit_chgis_years.js` | `.build/raw/` CHGIS 原始 GeoJSON、`data/counties/annual/`（Node 离线） | 对 -221—1911 共 2,132 个历年做计数与记录级对照，统计县治/府州/府治点的缺失、源内重复与展示层去重结果；写入 `docs/CHGIS_YEAR_AUDIT.md` |
@@ -169,12 +172,12 @@ py tools/validate_hartwell_fills.py .
 - 重建后运行 `py tools/validate_gapfix.py .` 复查：所有补片索引/名称/角色匹配、几何有效、补片不与任何源政权重叠，盛清上限内面积 ≥0.06 平方度的原空洞应全部消失（当前 2,030 处补片、222 个分期，复查 0 残留；其中先秦开缝闭合 100 处、93.52 平方度），并抽查 220 年川西、230 年北疆与 1420 年哈密回归点。
 - 另运行 `py tools/validate_map_quality.py .`：核对先秦补片合并后政权间无 >0.02 平方度重叠、小封国折点数，1911 年双级地块的有效性/无重叠、`prefCells` 无重叠且陆上微缝闭合、县级地块 `pi` 为最大相交父府、`fallbackCells` 不越出父府/不与本府县块重叠，以及县块+余域无 >0.001 平方度组合空洞。
 
-`data/regiongaps/<period>.js` 的 `window.AtlasRegionGaps[periodId]["key@f"]` 保存源数据高级政区缺环的**标注锚点**：
+`data/regiongaps/<period>.js` 的 `window.AtlasRegionGaps[periodId]["key@f"]` 保存高级政区缺环的兼容**标注锚点**：
 
 - 每项含 `i`（所属根政权索引，对应分期 `po`）、`n`（政权名）、`r`（角色）、`a`（`[lon, lat]` 代表点）与 `area`（平方度）。它不包含多边形，也没有对应的 `rg` 节点；浏览器只把它当作所属政权缺环的标签输入。
 - 计算口径：先按与页面相同的规则把每个高级政区（`rg`）挂到根政权；再对每个根政权计算 `政权面 − 本政权高级政区并集 − 其他根政权并集`，裁到陆地，保留面积 ≥0.5 平方度的碎片。阈值与差集只用于避免把微小缝隙和已被其他根覆盖的地方标成缺环，不会补出任何边界。
-- 运行期 `setYear` 按时期惰性加载该文件；展开对应根政权后，缩放 ≥1.6 时在锚点绘制该政权名；若点击/hover 的父色区域没有高级政区子面，命中回退到已展开的真实父级并标记 `gap`，悬停与资料卡显示「未绘道/路/省界 · 源数据缺环」。`tools/quality_smoke.js` 以 742 年唐验证标注、命中回退与 child-clipping 一致。
-- 这些锚点的全量规模只说明源数据缺环，不代表新增疆域或已证实的历史建制；真正“逐年完全正确”需要带起讫年的权威高级政区矢量。当前 742 年数据只有 13 个唐道面（对照谭其骧《中国历史地图集》741 年图，缺京畿、都畿两道及安北、单于、安东、安南等都护府属面），本项目未用算法补造。
+- v1.26 起，全部带高级政区的政权已由 `tools/build_region_fills.py` 闭合覆盖（5,257 个政区；残差 0.0158 平方度数值碎片），所以 22 个时期文件的锚点均为空。运行期仍保留惰性加载、缩放 ≥1.6 的名称标注与 `hitTest` 父级 `gap` 回退，作为旧数据/未来改动的兼容兜底；`tools/quality_smoke.js` 以 742 年唐确认不再出现缺环标注且边地命中真实河北道。
+- 覆盖闭合是几何补全，不是新史料考订：不新增政区名，也没有把 742 年唐的 13 道扩成带京畿、都畿或都护府道面的 15 道。真正“逐年完全正确”仍需要带起讫年的权威高级政区矢量。
 
 ### 先秦逐国疆域（v1.6）
 
