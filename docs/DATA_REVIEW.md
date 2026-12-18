@@ -760,3 +760,43 @@ py tools/audit_region_coverage.py . docs/REGION_COVERAGE_AUDIT.md
 - **审计结果**：修复后 `blocks_smoke.js` 遍历 2,957 年：3,240,394 个非邻国区块（含 36,491 个导航分组）**0 不可达**，407,849 个多边形 **0 缺可填充几何**，2,832,545 个点 **0 缺有效锚点**，同级混层 0；`block_clicks_smoke.js` 11 个代表年 2,250 个有子级区块 + 2,872 个叶多边形真实点击全部通过；`all_block_clicks_smoke.js` 全部 2,957 年 335,677 个有子级区块逐一点击全部成功。逐项明细见 [`docs/BLOCK_AUDIT.md`](BLOCK_AUDIT.md)。
 - **复查补记**：36,548 个兜底/重叠锚点中，2,638 组与同父真实点标记距离 <0.01°（最小 0.001°，如 317 年秦州）；已将 `hitTest()` 顺序改为真实点标记优先、兜底锚点其次、多边形最后，317 年秦州真实府治点恢复自身命中，未详分组仍有 2,891 个可命中像素。全量点击 335,677/335,677 不变；不改数据与几何。
 - **证据边界**：未详分组只是导航，不是史料政区，也没有把 CHGIS/Hartwell 缺失的府州界补成真实逐年面；本轮的“完整”指软件层的菜单可达、可绘制与可点击，不改变 v1.25/v1.26 对逐段边界证据不足的声明。
+
+---
+
+## 27. v1.29 北宋逐年版图审计与 Hartwell 1080 政权/路界重构（2026-12-19）
+
+### 27.1 问题与数据源
+
+- 北宋 `s_beisong_b1`（1073—1104）的政权轮廓原来自 Historical Basemaps 的粗粒度世界快照，宋、辽、西夏、大理边界存在长直段；23/26 个路界（含 5 个辽道）是源项目手绘的概略面，与真实府州分布不一致。用户要求逐年校对版图错误，并允许由多源推导。
+- 可用多源：（1）Hartwell GIS v5 1080 年切片（doi:10.7910/DVN/29302，`.build/external/hartwell1080_p.*`），含 410 个真实府级面，属性 `H_SUP_PROV` 区分宋（301）、辽（101）、西夏（1）、大理（1），`H_CHINPROV`/`H_PROVINCE` 给出宋各路的名称与辽各道；（2）CHGIS V6 时间序列府州面（当年活动面，已在 `data/counties/annual/`）；（3）既有的 1080 年 Hartwell 府州补全与 CHGIS 府县数据。未引入任何新的第三方地图或谭图几何。
+
+### 27.2 处理
+
+- 新增只读审计 `tools/audit_territory_boundaries.py`，对 960—1126 的 167 个日历年逐年统计：活动政权（非 neighbor）边界最长直段（相邻线段转角 <8° 的连续边界链）、最长单边、CHGIS 当年活动府州面落在所有政权面之外的面积，以及 1073—1104 阶段与完整 Hartwell 1080 政权并集的缺口/外溢。输出 [`TERRITORY_YEAR_AUDIT.md`](TERRITORY_YEAR_AUDIT.md)。
+- 新增 `tools/build_hartwell_territories.py`：
+  - 从 `.build/external/hartwell1080_p.shp` 读取 Hartwell 1080 的府级面，按 `H_SUP_PROV` 分组为宋/辽/西夏/大理；
+  - 宋各路按 `H_CHINPROV` 分组，Hartwell 中 `H_PROVINCE == Liangzhe` 的 14 条英文/拼音府记录归并为两浙路；辽各道按 `H_CHINPROV` 分组（含倒塌岭节度司）。共宋 24 路、辽 6 个高级单元（五京道 + 倒塌岭节度司）；
+  - 政权面由所属府级面并合后闭合内部空洞；路/道面保留原始府州并合几何及其空洞，交由 `tools/build_region_fills.py` 按 v1.26 的共享边界最长规则闭合（本次只涉及 `s_beisong_b1`，填入 1.15 平方度、174 个碎片）；
+  - 仅改写 `s_beisong_b1` 的宋、辽、西夏、大理政权几何/锚点和 `rg` 列表；其余阶段与相邻政权不动，未新增任何政区名称或使用 Voronoi/合成多边形。
+- 之后依次重建：`export_culture_inputs.js`、`build_region_fills.py --apply`（仅保留本阶段变化，其他时期文件按字节恢复）、`build_region_gap_labels.py`、`build_gapfix.py`、`export_hartwell_inputs.js`、`build_hartwell_fills.py`、`build_culture.py`。Hartwell 补全重跑后为 848 个去重面（桶副本 1,136 条；此前 854/1,142），并顺手修正了 v1.26 路界闭包后 Tang/Southern Song/Ming 4 个旧桶的裁剪错位。
+
+### 27.3 结果与审计
+
+| 政权 | 原面积 | 新面积 | 原最长直段 | 新最长直段 | 原最长单边 | 新最长单边 |
+|---|---:|---:|---:|---:|---:|---:|
+| 宋 | 265.17 | 268.34 | 154.4 km | 25.4 km | 75.3 km | 13.4 km |
+| 辽 | 287.43 | 211.59 | 522.7 km | 73.6 km | 48.9 km | 59.9 km |
+| 西夏 | 74.02 | 72.37 | 162.5 km | 84.9 km | 42.4 km | 14.8 km |
+| 大理 | 44.50 | 34.68 | 259.1 km | 13.7 km | 56.9 km | 10.6 km |
+
+- 单位：面积与差值为平方度，直段/单边为公里。宋面积略增来自闭合内部空洞（非新增边界）；辽、西夏、大理面积变化来自 Hartwell 1080 的真实府州范围。
+- `s_beisong_b1` 32 个年度的审计警示由 32 降为 0：CHGIS 当年府州面落在所有中国政权外的比例均值 98.9%→99.4%，Hartwell 1080 对照缺口峰值 0.096 平方度、外溢峰值 1.151 平方度（外溢主要为宋政权内部闭合的 1.15 平方度空洞，另有 0.001° 舍入与简化残差）。
+- 其他北宋阶段 960—1072、1105—1126 仍为原 Historical Basemaps/江山时序概略轮廓；审计分别有 4/2/6/4/3/1/59/34/11/10/1 个年度带直段警示（共 135 年），已逐年列在 `TERRITORY_YEAR_AUDIT.md`，不伪称已解决。
+
+### 27.4 校验与证据边界
+
+- 离线：`validate_hartwell_fills.py` 通过（848 个去重面，抽样 742/760/1080/1200/1391 锚点全部落在对应政区内、同区重叠均为舍入级）；`validate_region_gaps.py` 通过（5,261 个政区、残留 0.0157 平方度、兄弟重叠 0.0001、越出父面 0.0232、有效/归属全过、旧缺环标注 0）；`validate_gapfix.py`、`validate_map_quality.py`、`validate_admin_data.py` 均通过；`node --check` 覆盖 `assets/js/app.js`、`data/config.js`、`data/counties/annual-index.js`、`data/polities/beisong.js`、culture/gapfix/annual 各分片。
+- 浏览器：`annual_smoke.js`、`culture_smoke.js`、`hartwell_fill_smoke.js`、`quality_smoke.js`、`hierarchy_smoke.js`、`label_smoke.js`、`blocks_smoke.js`、`block_clicks_smoke.js`、`neighbor_smoke.js`、`style_smoke.js`、`geo_smoke.js`、`interaction_smoke.js`、`algorithm_smoke.js`、`all_years_smoke.js` 14 项均 `ok: true`、0 FAIL；`all_block_clicks_smoke.js` 全部 2,957 年逐块点击亦通过。
+- 目视：`docs/preview-beisong.png` 已更新为 1078 年新图；新图可辨识真实海岸、宋 24 路/辽各道，原先宋、辽边界的大段直线消失。
+- **证据边界**：本轮完成的是 1073—1104 阶段政权/路界从“Historical Basemaps 粗轮廓 + 手绘路界”改为 Hartwell GIS v5 1080 真实府级面的并合，属于真实学术矢量，但仍是 1080 静态切片、不是逐年实测；1073—1104 各年共用该切片，不能把某年边界当作 1080 年以外的精确边界。辽上京道在 Hartwell 源内有一个与主体不连的西北路部件（85.5—91.1°E），本版未人工接桥。其余北宋阶段与 1,105 年以后阶段缺少同等切片，审计只列出问题清单；因此不得宣称北宋全期或全图所有边界已逐段确证。
+
